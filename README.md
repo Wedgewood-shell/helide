@@ -525,6 +525,7 @@ With the vertical tab layout, turn on **Settings → Appearance → Layout → S
   - Its suggestions open at least 520 px wide, over the page.
 - **Collapsed strip:** the address bar becomes a search icon and the buttons become the app menu. Clicking the icon or pressing Ctrl+L expands the strip with the address bar focused. It collapses again when you leave the address bar.
 - **Popups:** the panels from the bottom buttons (extensions, an extension's popup, the profile menu) open upwards and towards the page, inside the window. Menus let the compositor flip them.
+- **Dialogs:** tab-modal dialogs (print, JavaScript alerts, permission prompts) open at the top of the page. There is no toolbar row to hang them from, and they used to start at the toolbar's new place at the bottom of the strip, leaving room for a sliver of the dialog.
 - **Zen mode** turns Synergy mode off while it is on.
 - **Window buttons:** the caption buttons on the side away from the tab strip would sit on the page, so they are not shown.
 

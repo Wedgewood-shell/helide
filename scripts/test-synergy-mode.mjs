@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import {
-  activate, activeTab, ensureBuilt, makeTester, openTabs, session as baseSession, socketClient, waitFor,
+  STRIP_WIDTH, activate, activeTab, ensureBuilt, makeTester, openTabs, session as baseSession, socketClient, waitFor,
 } from './lib/fake-wayland-browser.mjs';
 
 const frames = '/tmp/helide-synergy-frame';
@@ -132,6 +132,28 @@ await session({ synergy_mode: true }, async ({ compositor, cdp, browser }) => {
     await cdp.key(tab.targetId, 'l', 'KeyL', 76, CTRL);
     await sleep(500);
     assert.equal(focusedView(browser), 'OmniboxViewViews');
+  });
+
+  // The toolbar is at the bottom of the strip, which is the bottom of the
+  // window; tab-modal dialogs (alert, print, ...) used to start there, and were
+  // squeezed into the sliver below it. Issue #4.
+  await test('tab-modal dialogs open at the top of the page, not the window bottom', async () => {
+    const { tab } = await viewport(cdp);
+    const { result: { sessionId } } = await cdp.send('Target.attachToTarget', { targetId: tab.targetId, flatten: true });
+    await cdp.send('Page.enable', {}, sessionId);
+    try {
+      await cdp.send('Runtime.evaluate', { expression: "setTimeout(() => alert('A modal dialog, shown in full'), 50); 0" }, sessionId);
+      await sleep(2500);
+      const frame = await compositor.frame(`${frames}-modal.ppm`);
+      const page = [STRIP_WIDTH + 40, 30, frame.width - 40, 260];
+      const windowBottom = [STRIP_WIDTH + 40, 600, frame.width - 40, frame.height - 90];
+      assert.ok(ink(frame, page) > 800, `the dialog should be drawn near the top of the page (ink ${ink(frame, page)})`);
+      assert.ok(ink(frame, windowBottom) < 60, `and not at the bottom edge of the window (ink ${ink(frame, windowBottom)})`);
+    } finally {
+      await cdp.send('Page.handleJavaScriptDialog', { accept: true }, sessionId).catch(() => {});
+      await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+      await sleep(500);
+    }
   });
 
   await test('turning it off and on again moves the toolbar back and forth', async () => {
