@@ -277,6 +277,21 @@
    }
    return kConstrainedWindowOverlap;
  }
+--- a/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc
++++ b/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc
+@@ -128,6 +128,12 @@
+ }
+ 
+ int TabModalDialogHost::GetToolbarOverlappingYCoordinate() {
++  // Helide Synergy mode moves the toolbar into the vertical tab strip, where
++  // its bottom is the bottom of the window. Only a toolbar in the top row sets
++  // where dialogs start, as for a window with no toolbar.
++  if (browser_view_->toolbar()->parent() != browser_view_->top_container()) {
++    return kConstrainedWindowOverlap;
++  }
+   gfx::Rect toolbar_coordinates_in_browser =
+       browser_view_->toolbar()->ConvertRectToWidget(
+           browser_view_->toolbar()->GetLocalBounds());
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 @@ -386,7 +386,9 @@
