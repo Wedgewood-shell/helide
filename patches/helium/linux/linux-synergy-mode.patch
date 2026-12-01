@@ -292,6 +292,24 @@
    gfx::Rect toolbar_coordinates_in_browser =
        browser_view_->toolbar()->ConvertRectToWidget(
            browser_view_->toolbar()->GetLocalBounds());
+@@ -152,6 +158,17 @@
+     return std::min(contents_container_view_y - resize_area_overlap,
+                     max_y_coordinate);
+   }
++  // Helide Synergy mode has no toolbar row to hang dialogs from: center them
++  // vertically over the page.
++  if (browser_view_->toolbar()->parent() != browser_view_->top_container()) {
++    views::View* contents_container = browser_view_->contents_container();
++    gfx::Rect contents_container_area = contents_container->ConvertRectToWidget(
++        contents_container->GetLocalBounds());
++    return std::max(
++        GetToolbarOverlappingYCoordinate(),
++        contents_container_area.y() +
++            (contents_container_area.height() - dialog_height) / 2);
++  }
+   return GetToolbarOverlappingYCoordinate();
+ }
+ 
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 @@ -386,7 +386,9 @@
