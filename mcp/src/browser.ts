@@ -65,7 +65,9 @@ export class HelideBrowser {
   private async attach(): Promise<Browser> {
     let browser: Browser;
     try {
-      browser = await chromium.connectOverCDP(this.endpoint, { timeout: 5000 });
+      // This is the user's live browser, not a Playwright-owned context.
+      // Leave its download destination and page media preferences alone.
+      browser = await chromium.connectOverCDP(this.endpoint, { timeout: 5000, noDefaults: true });
     } catch (error) {
       throw await this.attachError(error);
     }

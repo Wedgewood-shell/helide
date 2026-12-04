@@ -104,10 +104,11 @@ subsequent interactions. Re-inspect after major DOM changes.
 - File uploads share local data with a website. Only upload user-authorized
   files. Download filenames are generated to avoid trusting remote paths;
   suggested filenames are returned separately. Downloads are never executed.
-- Download observation starts at connection and retains up to 100 records.
-  Pre-existing downloads are not enumerated, and browser download settings are
-  not changed. Saving can fail if the attached context/browser policy disallows
-  it. A timed-out save may still finish in the artifacts directory.
+- Attaching leaves the browser's download settings and page color scheme
+  unchanged. The server does not enable CDP download events, which would
+  require overriding download behavior for the shared profile. As a result,
+  downloads may not appear in `downloads_list` even when the browser saved
+  them successfully. A timed-out save may still finish in the artifacts directory.
 - Disconnecting the MCP client leaves browser tabs alone. The server never calls
   `browser.close()`. Tools are serialized within a server process; independent
   processes can still race when sharing a personal tab.

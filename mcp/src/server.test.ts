@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import { Client } from '@modelcontextprotocol/client';
@@ -55,9 +55,11 @@ test('browser integration through real MCP stdio', {
   timeout: 90000,
 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), 'helide-mcp-test-'));
+  const downloadsPath = join(profile, 'browser-downloads');
   let context = await chromium.launchPersistentContext(profile, {
     executablePath: process.env.HELIDE_TEST_EXECUTABLE, headless: true,
     args: ['--remote-debugging-port=0', '--no-first-run'],
+    colorScheme: 'dark', acceptDownloads: true, downloadsPath,
   });
   let client: Client | undefined;
   try {
@@ -68,10 +70,19 @@ test('browser integration through real MCP stdio', {
     }
     assert.ok(port, 'headless test browser published its debugging port');
     const personal = context.pages()[0]!;
-    await personal.setContent('<title>Personal</title><p>Untouched</p>');
+    await personal.setContent(`<title>Personal</title><p>Untouched</p>
+      <a download="personal.txt" href="data:text/plain,personal-download">Personal download</a>`);
     client = await clientFor(`http://127.0.0.1:${port}`, join(profile, 'artifacts'));
     const call = async (name: string, args: Record<string, unknown> = {}) => decoded(await client!.callTool({ name, arguments: args }));
     assert.equal((await call('browser_status')).connected, true);
+    assert.equal(await personal.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches),
+      true, 'attaching MCP must not override an existing tab’s color scheme');
+    const personalDownload = personal.waitForEvent('download');
+    await personal.getByRole('link', { name: 'Personal download' }).click();
+    const personalFile = await (await personalDownload).path();
+    assert.equal(dirname(personalFile), downloadsPath,
+      'attaching MCP must not override the browser download directory');
+    assert.equal(await readFile(personalFile, 'utf8'), 'personal-download');
     const initial = await call('tabs_list');
     assert.equal(initial[0].owned, false);
     const denied = await client.callTool({ name: 'tabs_close', arguments: { tab_id: initial[0].tab_id } });
@@ -124,15 +135,11 @@ test('browser integration through real MCP stdio', {
     await call('page_press_key', { tab_id, ref: search.ref, key: 'End' });
     await call('page_scroll', { tab_id, y: 10 });
     const link = await call('page_find', { tab_id, role: 'link', text: 'Download fixture' });
+    const ownedDownload = owned.waitForEvent('download');
     await call('page_click', { tab_id, ref: link.matches[0].ref });
-    let downloads: any[] = [];
-    for (let i = 0; i < 30 && !downloads.length; i++) {
-      downloads = await call('downloads_list', { tab_id });
-      if (!downloads.length) await sleep(50);
-    }
-    assert.equal(downloads.length, 1);
-    const saved = await call('downloads_wait', { download_id: downloads[0].download_id });
-    assert.equal(await readFile(saved.path, 'utf8'), 'download-fixture');
+    const ownedFile = await (await ownedDownload).path();
+    assert.equal(dirname(ownedFile), downloadsPath);
+    assert.equal(await readFile(ownedFile, 'utf8'), 'download-fixture');
     await call('page_inspect', { tab_id });
     const stale = await client.callTool({ name: 'page_click', arguments: { tab_id, ref: button.matches[0].ref } });
     assert.equal(stale.isError, true);
