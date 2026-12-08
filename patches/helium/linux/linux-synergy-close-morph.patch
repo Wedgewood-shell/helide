@@ -1,0 +1,543 @@
+--- a/chrome/browser/ui/views/helium/helium_synergy_controller.cc
++++ b/chrome/browser/ui/views/helium/helium_synergy_controller.cc
+@@ -50,5 +50,8 @@
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/compositor/layer.h"
++#include "ui/views/animation/ink_drop.h"
++#include "ui/views/animation/ink_drop_host.h"
+ #include "ui/views/border.h"
++#include "ui/views/controls/button/button.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/controls/button/image_button.h"
+@@ -84,4 +87,8 @@
+ 
+ constexpr int kCompactIconSize = 16;
++
++// VerticalTabStripRegionView's gap between the tabs and the New Tab button,
++// restored when Synergy mode turns off.
++constexpr int kBottomContainerGap = 2;
+ 
+ // How long the native address bar waits, after the window lost focus, for a
+@@ -163,11 +170,12 @@
+       const views::SizeBounds& available_size) const override {
+     if (!location_bar_ || !location_bar_->GetVisible()) {
+-      return gfx::Size(0, GetInsets().bottom());
+-    }
+-    const int gap = GetInsets().bottom();
+-    const int full = location_bar_->GetPreferredSize().height() +
+-                     GetInsets().top();
+-    return gfx::Size(0, gap + std::max(1, gfx::Tween::IntValueBetween(
+-                                            reveal_.GetCurrentValue(), 0, full)));
++      return gfx::Size();
++    }
++    const int full =
++        location_bar_->GetPreferredSize().height() + GetInsets().height();
++    // At least a pixel while it shows: the strip's layout hides empty rows,
++    // and the address bar could not take focus in a hidden row.
++    return gfx::Size(0, std::max(1, gfx::Tween::IntValueBetween(
++                                        reveal_.GetCurrentValue(), 0, full)));
+   }
+ 
+@@ -564,15 +572,26 @@
+ 
+   content->SetProperty(&kSynergyTabFrames, true);
++  // Rows run edge to edge and top to bottom: no margins beside the New Tab
++  // button, and no gaps above it or below the last tab.
+   auto* new_tab_container = region()->GetBottomContainer();
+   if (const auto* margins = new_tab_container->GetProperty(views::kMarginsKey)) {
+     new_tab_container->SetProperty(
+-        views::kMarginsKey, gfx::Insets::TLBR(margins->top(), 0,
+-                                               margins->bottom(), 0));
++        views::kMarginsKey, gfx::Insets::TLBR(0, 0, margins->bottom(), 0));
++  }
++  if (views::View* strip = region()->GetTabStripView()) {
++    strip->SetProperty(views::kMarginsKey, gfx::Insets());
++  }
++  if (auto* button = views::AsViewClass<views::Button>(
++          FindSynergyNewTabButton(new_tab_container))) {
++    // Rows are 40 DIPs tall; the button matches them, and marks hover with
++    // brackets rather than a highlight.
++    button->SetPreferredSize(gfx::Size(-1, kSynergyTabHeight));
++    views::InkDrop::Get(button)->SetMode(views::InkDropHost::InkDropMode::OFF);
+   }
+   InvalidateTabLayouts(region()->GetTabStripView());
+-  // The small gap below the row stays when the address bar is hidden.
++  // The padding is inside the row, so that it goes away with the address bar.
+   top_row_ = content->AddChildViewAt(
+       std::make_unique<SynergyTopRow>(
+-          this, gfx::Insets::TLBR(padding, padding, 4, padding)),
++          this, gfx::Insets::TLBR(padding, padding, 0, padding)),
+       0);
+   top_row_->AddChildView(location_bar_view);
+@@ -651,7 +670,18 @@
+           new_tab_container->SetProperty(
+               views::kMarginsKey,
+-              gfx::Insets::TLBR(margins->top(), padding, margins->bottom(),
+-                                padding));
++              gfx::Insets::TLBR(kBottomContainerGap, padding,
++                                margins->bottom(), padding));
+         }
++        if (auto* button = views::AsViewClass<views::Button>(
++                FindSynergyNewTabButton(new_tab_container))) {
++          button->SetPreferredSize(gfx::Size(
++              -1, GetLayoutConstant(LayoutConstant::kVerticalTabHeight)));
++          views::InkDrop::Get(button)->SetMode(
++              views::InkDropHost::InkDropMode::ON);
++        }
++      }
++      if (views::View* strip = region_view->GetTabStripView()) {
++        strip->SetProperty(views::kMarginsKey,
++                           gfx::Insets::TLBR(0, 0, kBottomContainerGap, 0));
+       }
+       InvalidateTabLayouts(region_view->GetTabStripView());
+--- a/chrome/browser/ui/views/tabs/common/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/common/BUILD.gn
+@@ -50,4 +50,5 @@
+     "//skia",
+     "//ui/base",
++    "//ui/compositor",
+     "//ui/gfx",
+     "//ui/gfx/animation",
+--- a/chrome/browser/ui/views/tabs/common/synergy_tab_frame.h
++++ b/chrome/browser/ui/views/tabs/common/synergy_tab_frame.h
+@@ -11,4 +11,6 @@
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/class_property.h"
++#include "ui/compositor/layer.h"
++#include "ui/compositor/layer_animator.h"
+ #include "ui/gfx/animation/tween.h"
+ #include "ui/gfx/canvas.h"
+@@ -29,4 +31,27 @@
+ inline constexpr ui::ClassProperty<bool> kSynergyOpeningFromButton{
+     false, "SynergyOpeningFromButton", false, nullptr};
++
++// Synergy rows are 40 DIPs tall, with no gaps between them.
++inline constexpr int kSynergyTabHeight = 40;
++
++// Closing the last row hands its place to the New Tab button: the row morphs
++// into it, and the real button stays hidden until the strip has moved it into
++// that place.
++inline constexpr ui::ClassProperty<bool> kSynergyNewTabHandoff{
++    false, "SynergyNewTabHandoff", false, nullptr};
++inline constexpr ui::ClassProperty<bool> kSynergyNewTabHandoffReleased{
++    false, "SynergyNewTabHandoffReleased", false, nullptr};
++
++inline void RestoreSynergyNewTabButton(views::View* button) {
++  if (!button || !button->GetProperty(&kSynergyNewTabHandoff)) {
++    return;
++  }
++  button->ClearProperty(&kSynergyNewTabHandoff);
++  button->ClearProperty(&kSynergyNewTabHandoffReleased);
++  if (button->layer()) {
++    button->layer()->GetAnimator()->AbortAllAnimations();
++    button->layer()->SetOpacity(1.0f);
++  }
++}
+ 
+ inline views::View* GetSynergyTabFrameRoot(views::View* view) {
+--- a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
+@@ -57,7 +57,15 @@
+   // Rapid opens and closes reuse a fade that is already running, rather than
+   // dropping the button back to transparent each time.
+-  if (!button.layer() ||
+-      button.layer()->GetAnimator()->IsAnimatingProperty(
+-          ui::LayerAnimationElement::OPACITY)) {
++  if (!button.layer()) {
++    return;
++  }
++  // A tab opened while the last row was handing its place to the button:
++  // the handoff is over, and the button fades back in below the new tab.
++  if (button.GetProperty(&helium::kSynergyNewTabHandoff)) {
++    button.ClearProperty(&helium::kSynergyNewTabHandoff);
++    button.ClearProperty(&helium::kSynergyNewTabHandoffReleased);
++    button.layer()->GetAnimator()->AbortAllAnimations();
++  } else if (button.layer()->GetAnimator()->IsAnimatingProperty(
++                 ui::LayerAnimationElement::OPACITY)) {
+     return;
+   }
+@@ -685,19 +693,6 @@
+   child_view->SetProperty(kPendingDeletion, true);
+ 
+-  if (views::IsViewClass<TabView>(child_view) && child_view->IsDrawn() &&
+-      gfx::Animation::ShouldRenderRichAnimation() &&
+-      delegate_->ShouldAnimateLayout()) {
+-    auto* button = helium::FindSynergyNewTabButton(
+-        helium::GetSynergyTabFrameRoot(host_view()));
+-    if (button && button->IsDrawn()) {
+-      const gfx::Rect row = child_view->GetBoundsInScreen();
+-      const int gap = button->GetBoundsInScreen().y() - row.bottom();
+-      // Only the row adjacent to New Tab hands off to it. For all other
+-      // removals the existing layout animation shifts the following rows up.
+-      if (gap >= 0 && gap <= 8) {
+-        FadeInNewTabButton(*button, base::Milliseconds(0));
+-      }
+-    }
+-  }
++  // A closing Synergy row that is last hands its place to the New Tab
++  // button itself (see TabView::ResetCollectionNode()).
+ 
+   if (IsSynergyTab(child_view)) {
+@@ -916,5 +911,9 @@
+       views::ChildLayout interpolated_child = start_it->second;
+       gfx::Rect target_bounds = start_it->second.bounds;
+-      if (animation_axis_ == AnimationAxis::kVertical) {
++      // A closing Synergy row does not collapse: it keeps its place while its
++      // close animation plays, and the rows below slide up beneath it.
++      if (IsSynergyTab(child_view)) {
++        // Nothing to change.
++      } else if (animation_axis_ == AnimationAxis::kVertical) {
+         target_bounds.set_height(0);
+       } else {
+--- a/chrome/browser/ui/views/tabs/common/tab_group_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_group_view_vertical_layout.cc
+@@ -8,4 +8,5 @@
+ 
+ #include "chrome/browser/ui/layout_constants.h"
++#include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_group_header_view.h"
+@@ -19,5 +20,5 @@
+ 
+ namespace {
+-constexpr int kTabVerticalPadding = 2;
++constexpr int kDefaultTabVerticalPadding = 2;
+ constexpr int kGroupLineWidth = 2;
+ constexpr int kGroupLineCollapsedLeadingPadding = 2;
+@@ -42,4 +43,8 @@
+     const views::SizeBounds& size_bounds) const {
+   views::ProposedLayout layouts;
++  // Synergy rows sit edge to edge.
++  const int tab_gap = helium::UsesSynergyTabFrames(&TabGroupView())
++                          ? 0
++                          : kDefaultTabVerticalPadding;
+   int width = 0;
+   int height = kGroupHeaderVerticalMargin;
+@@ -93,5 +98,5 @@
+ 
+   height +=
+-      header_bounds.height() + kGroupHeaderVerticalMargin + kTabVerticalPadding;
++      header_bounds.height() + kGroupHeaderVerticalMargin + tab_gap;
+   width = std::max(width, header_bounds.width() + header_bounds.x());
+ 
+@@ -137,9 +142,9 @@
+     }
+     layouts.child_layouts.emplace_back(child, child->GetVisible(), bounds);
+-    height += bounds.height() + kTabVerticalPadding;
++    height += bounds.height() + tab_gap;
+     width = std::max(width, bounds.width() + bounds.x());
+   }
+   // Remove excess padding.
+-  height -= kTabVerticalPadding;
++  height -= tab_gap;
+ 
+   if (!children.empty()) {
+@@ -156,5 +161,5 @@
+   const bool is_group_collapsed = TabGroupView().IsCollapsed();
+   if (!is_group_collapsed) {
+-    height += kTabVerticalPadding;
++    height += tab_gap;
+   }
+ 
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -13,4 +13,6 @@
+ #include "base/metrics/user_metrics.h"
+ #include "base/metrics/user_metrics_action.h"
++#include "base/functional/bind.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/dictation/dictation_keyed_service.h"
+@@ -46,4 +48,5 @@
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view_horizontal_layout.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.h"
+@@ -93,4 +96,7 @@
+ #include "ui/views/border.h"
+ #include "ui/views/controls/button/button.h"
++#include "ui/color/color_provider.h"
++#include "ui/views/animation/animation_builder.h"
++#include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/focus_ring.h"
+ #include "ui/views/controls/highlight_path_generator.h"
+@@ -424,5 +430,20 @@
+ }
+ 
+-TabView::~TabView() = default;
++TabView::~TabView() {
++  // The morphing row is gone; the strip is about to move the real New Tab
++  // button into its place. Reveal it once it gets there, or shortly anyway
++  // (when the strip does not move it, for example when it overflows).
++  if (views::View* button = synergy_morph_button_.view()) {
++    button->SetProperty(&helium::kSynergyNewTabHandoffReleased, true);
++    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](std::unique_ptr<views::ViewTracker> tracker) {
++              helium::RestoreSynergyNewTabButton(tracker->view());
++            },
++            std::make_unique<views::ViewTracker>(button)),
++        base::Milliseconds(120));
++  }
++}
+ 
+ void TabView::LayoutManager::OnInstalled(views::View* host) {
+@@ -843,4 +864,10 @@
+ 
+ void TabView::PaintChildren(const views::PaintInfo& info) {
++  // A closing Synergy row's favicon, title and close button fade out (see
++  // ResetCollectionNode()); once gone they are not painted at all.
++  if (IsClosing() && helium::UsesSynergyTabFrames(this) &&
++      SynergyClosePhase() >= 0.5) {
++    return;
++  }
+   ui::ClipRecorder clip_recorder(info.context());
+   // The paint recording scale for tabs is consistent along the x and y axis.
+@@ -867,9 +894,25 @@
+   views::View::OnPaint(canvas);
+   if (IsClosing() || synergy_close_preview_.GetCurrentValue() > 0) {
+-    const double phase =
+-        IsClosing() ? synergy_close_start_ +
+-                          (1 - synergy_close_start_) *
+-                              synergy_close_sweep_.GetCurrentValue()
+-                    : synergy_close_preview_.GetCurrentValue();
++    const double phase = SynergyClosePhase();
++    if (IsClosing() && synergy_morph_button_.view()) {
++      // The row becomes the New Tab button: its plus icon and darker label
++      // fade in where the favicon and title were.
++      const uint8_t alpha = static_cast<uint8_t>(
++          std::clamp(phase * 2 - 0.5, 0.0, 1.0) * 255);
++      const gfx::Rect icon = icon_->bounds();
++      canvas->DrawImageInt(
++          synergy_morph_icon_,
++          icon.x() + (icon.width() - synergy_morph_icon_.width()) / 2,
++          icon.y() + (icon.height() - synergy_morph_icon_.height()) / 2,
++          alpha);
++      const SkColor text_color =
++          GetColorProvider()->GetColor(kColorToolbarButtonIconDisabled);
++      gfx::Rect text = title_->bounds();
++      text.set_width(std::max(text.width(), width() - text.x()));
++      canvas->DrawStringRect(
++          synergy_morph_text_, title_->font_list(),
++          SkColorSetA(text_color, SkColorGetA(text_color) * alpha / 255),
++          text);
++    }
+     gfx::RectF bounds(GetLocalBounds());
+     bounds.Inset(gfx::InsetsF::VH(1, 0));
+@@ -905,4 +948,11 @@
+ }
+ 
++double TabView::SynergyClosePhase() const {
++  return IsClosing() ? synergy_close_start_ +
++                           (1 - synergy_close_start_) *
++                               synergy_close_sweep_.GetCurrentValue()
++                     : synergy_close_preview_.GetCurrentValue();
++}
++
+ void TabView::SetSynergyClosePreview(double progress) {
+   if (IsClosing() || !helium::UsesSynergyTabFrames(this)) {
+@@ -1170,4 +1220,51 @@
+         base::Milliseconds(180) * (1 - synergy_close_start_));
+     synergy_close_sweep_.Start();
++
++    // The row keeps its place while it closes (the layout no longer shrinks
++    // it), and stays above the rows that slide up underneath it.
++    SetPaintToLayer();
++    layer()->SetFillsBoundsOpaquely(false);
++    layer()->SetOpacity(1.0f);
++    if (ui::Layer* parent_layer = layer()->parent()) {
++      parent_layer->StackAtTop(layer());
++    }
++    // Its favicon, title and close button fade out over the first part of
++    // the close, uncovering the rows that slide up beneath it (or the New Tab
++    // button it turns into); the brackets keep sweeping.
++    const base::TimeDelta fade = std::max(
++        base::TimeDelta(),
++        base::Milliseconds(180) * (0.5 - synergy_close_start_));
++    for (views::View* child : children()) {
++      if (!child->GetVisible()) {
++        continue;
++      }
++      child->SetPaintToLayer();
++      child->layer()->SetFillsBoundsOpaquely(false);
++      views::AnimationBuilder()
++          .Once()
++          .SetDuration(fade)
++          .SetOpacity(child->layer(), 0.0f, gfx::Tween::EASE_OUT);
++    }
++
++    // The last row hands its place to the New Tab button below it.
++    views::View* button = helium::FindSynergyNewTabButton(
++        helium::GetSynergyTabFrameRoot(this));
++    auto* label_button = views::AsViewClass<views::LabelButton>(button);
++    if (label_button && label_button->IsDrawn() && label_button->layer()) {
++      const int gap = label_button->GetBoundsInScreen().y() -
++                      GetBoundsInScreen().bottom();
++      if (gap >= 0 && gap <= 8) {
++        synergy_morph_button_.SetView(label_button);
++        synergy_morph_icon_ =
++            label_button->GetImage(views::Button::STATE_NORMAL);
++        synergy_morph_text_ = std::u16string(label_button->GetText());
++        label_button->SetProperty(&helium::kSynergyNewTabHandoff, true);
++        label_button->ClearProperty(&helium::kSynergyNewTabHandoffReleased);
++        views::AnimationBuilder()
++            .Once()
++            .SetDuration(base::Milliseconds(100))
++            .SetOpacity(label_button->layer(), 0.0f, gfx::Tween::EASE_OUT);
++      }
++    }
+     SchedulePaint();
+   }
+--- a/chrome/browser/ui/views/tabs/common/tab_view.h
++++ b/chrome/browser/ui/views/tabs/common/tab_view.h
+@@ -29,4 +29,6 @@
+ #include "ui/gfx/animation/slide_animation.h"
+ #include "ui/gfx/canvas.h"
++#include "ui/gfx/image/image_skia.h"
++#include "ui/views/view_tracker.h"
+ #include "ui/views/context_menu_controller.h"
+ #include "ui/views/layout/layout_manager_base.h"
+@@ -267,4 +269,10 @@
+   // Where the close animation started: 0, or the preview reached by a swipe.
+   double synergy_close_start_ = 0;
++  // Overall progress of the close animation, 0 to 1.
++  double SynergyClosePhase() const;
++  // Set when closing the last row: the row morphs into the New Tab button.
++  views::ViewTracker synergy_morph_button_;
++  gfx::ImageSkia synergy_morph_icon_;
++  std::u16string synergy_morph_text_;
+   // Shorter than the 200 ms row collapse, so it always completes before the
+   // closing row is removed, however quickly tabs are closed.
+--- a/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
+@@ -53,7 +53,10 @@
+   const int width =
+       size_bounds.width().value_or(tabs::kVerticalTabStripUncollapsedMaxWidth);
+-  const int height = GetLayoutConstant(
+-      TabView().pinned_ ? LayoutConstant::kVerticalTabPinnedHeight
+-                        : LayoutConstant::kVerticalTabHeight);
++  const int height =
++      !TabView().pinned_ && helium::UsesSynergyTabFrames(&TabView())
++          ? helium::kSynergyTabHeight
++          : GetLayoutConstant(TabView().pinned_
++                                  ? LayoutConstant::kVerticalTabPinnedHeight
++                                  : LayoutConstant::kVerticalTabHeight);
+   views::ProposedLayout layouts;
+   layouts.host_size = gfx::Size(width, height);
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
+@@ -23,5 +23,10 @@
+ 
+ namespace {
+-constexpr int kTabVerticalPadding = 2;
++constexpr int kDefaultTabVerticalPadding = 2;
++
++// Synergy rows sit edge to edge.
++int TabGap(const views::View* host) {
++  return helium::UsesSynergyTabFrames(host) ? 0 : kDefaultTabVerticalPadding;
++}
+ }  // namespace
+ 
+@@ -56,7 +61,10 @@
+ 
+   const int min_height =
+-      base::ClampCeil(GetLayoutConstant(LayoutConstant::kVerticalTabHeight) *
+-                      std::min(1.5f, static_cast<float>(num_children))) +
+-      (num_children > 1 ? kTabVerticalPadding : 0);
++      base::ClampCeil(
++          (helium::UsesSynergyTabFrames(&UnpinnedTabContainerView())
++               ? helium::kSynergyTabHeight
++               : GetLayoutConstant(LayoutConstant::kVerticalTabHeight)) *
++          std::min(1.5f, static_cast<float>(num_children))) +
++      (num_children > 1 ? TabGap(&UnpinnedTabContainerView()) : 0);
+   return gfx::Size(GetLayoutConstant(LayoutConstant::kVerticalTabMinWidth),
+                    min_height);
+@@ -129,10 +137,10 @@
+     }
+     layouts.child_layouts.emplace_back(child, true, bounds);
+-    height += bounds.height() + kTabVerticalPadding;
++    height += bounds.height() + TabGap(&UnpinnedTabContainerView());
+     width = std::max(width, bounds.width() + bounds.x());
+   }
+ 
+   if (height > 0) {
+-    height -= kTabVerticalPadding;
++    height -= TabGap(&UnpinnedTabContainerView());
+   }
+ 
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.cc
+@@ -12,4 +12,7 @@
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/events/event.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/geometry/insets_f.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/views/view_tracker.h"
+ 
+@@ -28,4 +31,5 @@
+           kIconSize) {
+   SetProperty(&helium::kSynergyNewTabButton, true);
++  self_observation_.Observe(this);
+   SetCornerRadius(GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius));
+   SetForegroundColorId(kColorToolbarButtonIconDisabled);
+@@ -61,4 +65,28 @@
+ }
+ 
++void VerticalNewTabButton::OnPaintBackground(gfx::Canvas* canvas) {
++  if (!helium::UsesSynergyTabFrames(this)) {
++    shared::NewTabButton::OnPaintBackground(canvas);
++    return;
++  }
++  // Synergy mode marks hover with white corner brackets, as on tabs, instead
++  // of filling the button.
++  if (GetState() == STATE_HOVERED || GetState() == STATE_PRESSED) {
++    gfx::RectF bounds(GetLocalBounds());
++    bounds.Inset(gfx::InsetsF::VH(1, 0));
++    helium::PaintSynergyTabFrame(canvas, bounds, SK_ColorWHITE,
++                                 /*draw_box=*/false);
++  }
++}
++
++void VerticalNewTabButton::BoundsObserver::OnViewBoundsChanged(
++    views::View* observed_view) {
++  // The strip has moved the button into the place of the row that morphed
++  // into it; show the real button there.
++  if (observed_view->GetProperty(&helium::kSynergyNewTabHandoffReleased)) {
++    helium::RestoreSynergyNewTabButton(observed_view);
++  }
++}
++
+ BEGIN_METADATA(VerticalNewTabButton)
+ END_METADATA
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.h
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.h
+@@ -7,5 +7,7 @@
+ 
+ #include "chrome/browser/ui/views/tabs/shared/new_tab_button.h"
++#include "base/scoped_observation.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/view_observer.h"
+ 
+ class BrowserWindowInterface;
+@@ -21,4 +23,18 @@
+  protected:
+   void NotifyClick(const ui::Event& event) override;
++  // views::View:
++  void OnPaintBackground(gfx::Canvas* canvas) override;
++
++ private:
++  // Watches the button's own bounds. A separate object, because the button
++  // already is a views::ViewObserver through one of its bases.
++  class BoundsObserver : public views::ViewObserver {
++   public:
++    void OnViewBoundsChanged(views::View* observed_view) override;
++  };
++
++  BoundsObserver bounds_observer_;
++  base::ScopedObservation<views::View, views::ViewObserver> self_observation_{
++      &bounds_observer_};
+ };
+ 

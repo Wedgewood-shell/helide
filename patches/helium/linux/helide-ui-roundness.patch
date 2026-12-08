@@ -1,0 +1,477 @@
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -422,4 +422,7 @@
+       settings_api::PrefType::kBoolean;
+ #endif
++#if BUILDFLAG(IS_LINUX)
++  (*s_allowlist)[::prefs::kHelideUiRoundness] = settings_api::PrefType::kNumber;
++#endif
+   (*s_allowlist)[prefs::kHoverCardImagesEnabled] =
+       settings_api::PrefType::kBoolean;
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -1718,4 +1718,8 @@
+ 
+ void RegisterLocalState(PrefRegistrySimple* registry) {
++#if BUILDFLAG(IS_LINUX)
++  registry->RegisterIntegerPref(prefs::kHelideUiRoundness, 100);
++#endif
++
+   // Call outs to individual subsystems that register Local State (browser-wide)
+   // prefs en masse. See RegisterProfilePrefs for per-profile prefs. Please
+--- a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
++++ b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
+@@ -71,4 +71,16 @@
+         label="$i18n{roundedFrame}">
+     </settings-toggle-button>
++<if expr="is_linux">
++    <div class="cr-row hr">
++      <div class="flex">
++        <div>$i18n{uiRoundness}</div>
++        <div class="secondary">$i18n{uiRoundnessDescription}</div>
++      </div>
++      <settings-dropdown-menu id="uiRoundness" label="$i18n{uiRoundness}"
++          pref-key="helide.browser.ui_roundness"
++          .menuOptions="${this.uiRoundnessOptions_}">
++      </settings-dropdown-menu>
++    </div>
++</if>
+     <settings-toggle-button class="hr"
+         ?hidden="${!this.showNativeFrameMaterialsOption_}"
+--- a/chrome/browser/resources/settings/appearance_page/appearance_page.ts
++++ b/chrome/browser/resources/settings/appearance_page/appearance_page.ts
+@@ -179,4 +179,7 @@
+       showHoverCardImagesOption_: {type: Boolean},
+       showManagedThemeDialog_: {type: Boolean},
++<if expr="is_linux">
++      uiRoundnessOptions_: {type: Array},
++</if>
+       glassEffectOptions_: {type: Array},
+       tabStripOptions_: {type: Array},
+@@ -263,4 +266,13 @@
+     {value: 24, name: loadTimeData.getString('veryLarge')},
+   ];
++
++<if expr="is_linux">
++  protected accessor uiRoundnessOptions_: DropdownMenuOptionList = [
++    {value: 0, name: loadTimeData.getString('uiRoundnessSquare')},
++    {value: 50, name: loadTimeData.getString('uiRoundnessSubtle')},
++    {value: 100, name: loadTimeData.getString('uiRoundnessDefault')},
++    {value: 125, name: loadTimeData.getString('uiRoundnessExtra')},
++  ];
++</if>
+ 
+   protected accessor glassEffectOptions_: DropdownMenuOptionList = [
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -1529,4 +1529,8 @@
+   ]
+ 
++  if (is_linux) {
++    deps += [ "//ui/views" ]
++  }
++
+   if (!is_android) {
+     deps += [ "//chrome/browser/ui/tabs:features" ]
+--- a/chrome/browser/ui/layout_constants.cc
++++ b/chrome/browser/ui/layout_constants.cc
+@@ -17,4 +17,8 @@
+ #include "ui/base/pointer/touch_ui_controller.h"
+ #include "ui/base/ui_base_features.h"
++
++#if BUILDFLAG(IS_LINUX)
++#include "ui/views/layout/layout_provider.h"
++#endif
+ #include "ui/gfx/geometry/insets.h"
+ 
+@@ -189,5 +193,9 @@
+     case LayoutConstant::kToolbarCornerRadius:
+     case LayoutConstant::kVerticalTabCornerRadius:
++#if BUILDFLAG(IS_LINUX)
++      return views::LayoutProvider::ScaleCornerRadius(8);
++#else
+       return 8;
++#endif
+     case LayoutConstant::kVerticalTabHeight:
+       // Spacious density matches the height of horizontal tabs.
+--- a/chrome/browser/ui/tabs/tab_style.cc
++++ b/chrome/browser/ui/tabs/tab_style.cc
+@@ -117,9 +117,9 @@
+ 
+ int TabStyle::GetTopCornerRadius() const {
+-  return 8;
++  return GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius);
+ }
+ 
+ int TabStyle::GetBottomCornerRadius() const {
+-  return 8;
++  return GetTopCornerRadius();
+ }
+ 
+--- a/chrome/browser/ui/views/BUILD.gn
++++ b/chrome/browser/ui/views/BUILD.gn
+@@ -1300,4 +1300,5 @@
+     "//chrome/browser/net",
+     "//chrome/browser/ui:simple_message_box_headers",
++    "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/bookmarks",
+     "//chrome/browser/ui/infobars",
+@@ -1309,4 +1310,5 @@
+     "//components/infobars/core",
+     "//components/media_router/browser",
++    "//components/prefs",
+     "//components/strings:components_strings",
+     "//components/ui_devtools",
+--- a/chrome/browser/ui/views/chrome_browser_main_extra_parts_views.cc
++++ b/chrome/browser/ui/views/chrome_browser_main_extra_parts_views.cc
+@@ -40,4 +40,14 @@
+ #include "ui/base/ui_base_features.h"
+ 
++#if BUILDFLAG(IS_LINUX)
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/common/pref_names.h"
++#include "components/prefs/pref_change_registrar.h"
++#include "components/prefs/pref_service.h"
++#include "ui/base/base_window.h"
++#include "ui/views/widget/widget.h"
++#endif
++
+ #if defined(USE_AURA)
+ #include "base/run_loop.h"
+@@ -116,5 +126,31 @@
+ }
+ 
++#if BUILDFLAG(IS_LINUX)
++void ChromeBrowserMainExtraPartsViews::OnUiRoundnessChanged() {
++  views::LayoutProvider::SetCornerRadiusScale(
++      g_browser_process->local_state()->GetInteger(prefs::kHelideUiRoundness));
++  for (auto* browser : GetAllBrowserWindowInterfaces()) {
++    const auto* window = browser->GetWindow();
++    if (window && window->GetNativeWindow()) {
++      if (auto* widget = views::Widget::GetWidgetForNativeWindow(
++              window->GetNativeWindow())) {
++        widget->RefreshViewGeometry();
++      }
++    }
++  }
++}
++#endif
++
+ void ChromeBrowserMainExtraPartsViews::PreProfileInit() {
++#if BUILDFLAG(IS_LINUX)
++  roundness_pref_registrar_ = std::make_unique<PrefChangeRegistrar>();
++  roundness_pref_registrar_->Init(g_browser_process->local_state());
++  roundness_pref_registrar_->Add(
++      prefs::kHelideUiRoundness,
++      base::BindRepeating(&ChromeBrowserMainExtraPartsViews::OnUiRoundnessChanged,
++                          base::Unretained(this)));
++  views::LayoutProvider::SetCornerRadiusScale(
++      g_browser_process->local_state()->GetInteger(prefs::kHelideUiRoundness));
++#endif
+   infobars::RegisterPreProfileInitInfoBars();
+   if (ui_devtools::UiDevToolsServer::IsUiDevToolsEnabled(
+@@ -200,4 +236,7 @@
+ 
+ void ChromeBrowserMainExtraPartsViews::PostMainMessageLoopRun() {
++#if BUILDFLAG(IS_LINUX)
++  roundness_pref_registrar_.reset();
++#endif
+   // The relaunch notification controller acts on timer-based events. Tear it
+   // down explicitly here to avoid a case where such an event arrives during
+--- a/chrome/browser/ui/views/chrome_browser_main_extra_parts_views.h
++++ b/chrome/browser/ui/views/chrome_browser_main_extra_parts_views.h
+@@ -27,4 +27,5 @@
+ #endif
+ 
++class PrefChangeRegistrar;
+ class RelaunchNotificationController;
+ 
+@@ -52,4 +53,9 @@
+ 
+  private:
++#if BUILDFLAG(IS_LINUX)
++  void OnUiRoundnessChanged();
++  std::unique_ptr<PrefChangeRegistrar> roundness_pref_registrar_;
++#endif
++
+   // An owning pointer to the views delegate. This may be nullptr if another
+   // class creates the global ViewsDelegate instance before us (test only).
+--- a/chrome/browser/ui/views/frame/custom_corners_background.cc
++++ b/chrome/browser/ui/views/frame/custom_corners_background.cc
+@@ -70,6 +70,5 @@
+       primary_color_(primary_color),
+       corner_color_(corner_color),
+-      default_radius_(default_radius.value_or(
+-          GetLayoutConstant(LayoutConstant::kToolbarCornerRadius))),
++      default_radius_(default_radius),
+       view_(view) {}
+ 
+@@ -88,4 +87,9 @@
+ CustomCornersBackground::~CustomCornersBackground() = default;
+ 
++int CustomCornersBackground::default_radius() const {
++  return default_radius_.value_or(
++      GetLayoutConstant(LayoutConstant::kToolbarCornerRadius));
++}
++
+ void CustomCornersBackground::SetVisible(bool visible) {
+   if (visible_ == visible) {
+@@ -196,10 +200,10 @@
+   }
+   *radii = {
+-      CornerToRadiusVector(corners[VisualCorner::kTopLeft], default_radius_),
+-      CornerToRadiusVector(corners[VisualCorner::kTopRight], default_radius_),
++      CornerToRadiusVector(corners[VisualCorner::kTopLeft], default_radius()),
++      CornerToRadiusVector(corners[VisualCorner::kTopRight], default_radius()),
+       CornerToRadiusVector(corners[VisualCorner::kBottomRight],
+-                           default_radius_),
++                           default_radius()),
+       CornerToRadiusVector(corners[VisualCorner::kBottomLeft],
+-                           default_radius_)};
++                           default_radius())};
+   return SkPath::RRect(
+       SkRRect::MakeRectRadii(gfx::RectToSkRect(in_bounds), radii->data()));
+@@ -377,5 +381,5 @@
+       CornerType::kRoundedWithBackground) {
+     const int corner_radius =
+-        corners[VisualCorner::kTopLeft].radius.value_or(default_radius_);
++        corners[VisualCorner::kTopLeft].radius.value_or(default_radius());
+     const gfx::Rect bounds(0, 0, corner_radius, corner_radius);
+     const SkPath corner_path = SkPath::Rect(gfx::RectToSkRect(bounds));
+@@ -386,5 +390,5 @@
+       CornerType::kRoundedWithBackground) {
+     const int corner_radius =
+-        corners[VisualCorner::kTopRight].radius.value_or(default_radius_);
++        corners[VisualCorner::kTopRight].radius.value_or(default_radius());
+     const gfx::Rect bounds(rect.width() - corner_radius, 0, corner_radius,
+                            corner_radius);
+@@ -396,5 +400,5 @@
+       CornerType::kRoundedWithBackground) {
+     const int corner_radius =
+-        corners[VisualCorner::kBottomRight].radius.value_or(default_radius_);
++        corners[VisualCorner::kBottomRight].radius.value_or(default_radius());
+     const gfx::Rect bounds(rect.width() - corner_radius,
+                            rect.height() - corner_radius, corner_radius,
+@@ -407,5 +411,5 @@
+       CornerType::kRoundedWithBackground) {
+     const int corner_radius =
+-        corners[VisualCorner::kBottomLeft].radius.value_or(default_radius_);
++        corners[VisualCorner::kBottomLeft].radius.value_or(default_radius());
+     const gfx::Rect bounds(0, rect.height() - corner_radius, corner_radius,
+                            corner_radius);
+@@ -536,8 +540,8 @@
+   const VisualCorners corners = GetMirroredCorners();
+   return gfx::RoundedCornersF(
+-      CornerToRadius(corners[VisualCorner::kTopLeft], default_radius_),
+-      CornerToRadius(corners[VisualCorner::kTopRight], default_radius_),
+-      CornerToRadius(corners[VisualCorner::kBottomRight], default_radius_),
+-      CornerToRadius(corners[VisualCorner::kBottomLeft], default_radius_));
++      CornerToRadius(corners[VisualCorner::kTopLeft], default_radius()),
++      CornerToRadius(corners[VisualCorner::kTopRight], default_radius()),
++      CornerToRadius(corners[VisualCorner::kBottomRight], default_radius()),
++      CornerToRadius(corners[VisualCorner::kBottomLeft], default_radius()));
+ }
+ 
+--- a/chrome/browser/ui/views/frame/custom_corners_background.h
++++ b/chrome/browser/ui/views/frame/custom_corners_background.h
+@@ -159,5 +159,5 @@
+   void SchedulePaintHost() override;
+ 
+-  int default_radius() const { return default_radius_; }
++  int default_radius() const;
+ 
+  private:
+@@ -181,5 +181,5 @@
+   ColorChoiceWithAlpha primary_color_;
+   ColorChoiceWithAlpha corner_color_;
+-  int default_radius_;
++  std::optional<int> default_radius_;
+   Corners corners_;
+   Outline outline_;
+--- a/chrome/browser/ui/views/helium/frame_corner_radius.cc
++++ b/chrome/browser/ui/views/helium/frame_corner_radius.cc
+@@ -5,19 +5,21 @@
+ #include "chrome/browser/ui/views/helium/frame_corner_radius.h"
+ 
++#include <algorithm>
++
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ 
+ int GetGenericFrameRadius() {
+-  return 8;
++  return GetLayoutConstant(LayoutConstant::kMainBackgroundRegionCornerRadius);
+ }
+ 
+ #if !BUILDFLAG(IS_MAC)
+ int GetSystemWindowRadius() {
+-  return 8;
++  return GetGenericFrameRadius();
+ }
+ #endif
+ 
+ int GetPaddedFrameRadius() {
+-  return GetSystemWindowRadius() -
+-         GetLayoutConstant(LayoutConstant::kHeliumBasePadding);
++  return std::max(0, GetSystemWindowRadius() -
++                         GetLayoutConstant(LayoutConstant::kHeliumBasePadding));
+ }
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -1107,4 +1107,6 @@
+   }
+ 
++  views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
++                                                GetBorderRadius());
+   RefreshBackground();
+   RefreshClearAllButtonIcon();
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -757,4 +757,11 @@
+       u"Swipe up or down with three fingers to glow over tabs and release to "
+       u"switch. Swipe left or right to move between split view panes.");
++  html_source->AddString("uiRoundness", u"UI roundness");
++  html_source->AddString("uiRoundnessDescription",
++                         u"Adjust browser corners without changing websites.");
++  html_source->AddString("uiRoundnessSquare", u"Square");
++  html_source->AddString("uiRoundnessSubtle", u"Subtle");
++  html_source->AddString("uiRoundnessDefault", u"Default");
++  html_source->AddString("uiRoundnessExtra", u"Extra rounded");
+   html_source->AddString("synergyMode", u"Synergy mode");
+   html_source->AddString(
+--- a/chrome/common/pref_names.h
++++ b/chrome/common/pref_names.h
+@@ -622,4 +622,7 @@
+ // frame.
+ inline constexpr char kHeliumRoundedFrame[] = "helium.browser.rounded_frame";
++
++// Browser-wide multiplier for native UI corner radii, in percent.
++inline constexpr char kHelideUiRoundness[] = "helide.browser.ui_roundness";
+ 
+ // A boolean pref set to true if browser frame surfaces should use native system
+--- a/ui/views/controls/menu/menu_config.cc
++++ b/ui/views/controls/menu/menu_config.cc
+@@ -33,14 +33,16 @@
+   }
+ #endif
++  const auto* provider = LayoutProvider::Get();
+   if (controller && controller->use_ash_system_ui_layout()) {
+-    return controller->rounded_corners().has_value() ? 0
+-                                                     : touchable_corner_radius;
++    return controller->rounded_corners().has_value()
++               ? 0
++               : provider->GetCornerRadiusMetric(ShapeContextTokens::kMenuTouchRadius);
+   }
+ 
+   if (controller && (controller->IsCombobox() ||
+                      (!use_bubble_border && controller->IsContextMenu()))) {
+-    return auxiliary_corner_radius;
++    return provider->GetCornerRadiusMetric(ShapeContextTokens::kMenuAuxRadius);
+   }
+-  return corner_radius;
++  return provider->GetCornerRadiusMetric(ShapeContextTokens::kMenuRadius);
+ }
+ 
+--- a/ui/views/layout/layout_provider.cc
++++ b/ui/views/layout/layout_provider.cc
+@@ -20,4 +20,5 @@
+ 
+ LayoutProvider* g_layout_delegate = nullptr;
++int g_corner_radius_percent = 100;
+ 
+ }  // namespace
+@@ -189,4 +190,12 @@
+ }
+ 
++void LayoutProvider::SetCornerRadiusScale(int percent) {
++  g_corner_radius_percent = std::clamp(percent, 0, 125);
++}
++
++int LayoutProvider::ScaleCornerRadius(int radius) {
++  return (radius * g_corner_radius_percent + 50) / 100;
++}
++
+ int LayoutProvider::GetCornerRadiusMetric(Emphasis emphasis,
+                                           const gfx::Size& size) const {
+@@ -196,9 +205,11 @@
+     case Emphasis::kLow:
+     case Emphasis::kMedium:
+-      return 4;
++      return ScaleCornerRadius(4);
+     case Emphasis::kHigh:
+-      return 8;
+-    case Emphasis::kMaximum:
+-      return std::min(size.width(), size.height()) / 2;
++      return ScaleCornerRadius(8);
++    case Emphasis::kMaximum: {
++      const int full = std::min(size.width(), size.height()) / 2;
++      return std::min(full, ScaleCornerRadius(full));
++    }
+   }
+ }
+@@ -248,17 +259,19 @@
+   switch (token) {
+     case ShapeSysTokens::kXSmall:
+-      return 4;
++      return ScaleCornerRadius(4);
+     case ShapeSysTokens::kMSmall:
+-      return 7;
++      return ScaleCornerRadius(7);
+     case ShapeSysTokens::kSmall:
+-      return 8;
++      return ScaleCornerRadius(8);
+     case ShapeSysTokens::kMediumSmall:
+-      return 12;
++      return ScaleCornerRadius(12);
+     case ShapeSysTokens::kMedium:
+-      return 16;
++      return ScaleCornerRadius(16);
+     case ShapeSysTokens::kLarge:
+-      return 24;
+-    case ShapeSysTokens::kFull:
+-      return std::min(size.width(), size.height()) / 2;
++      return ScaleCornerRadius(24);
++    case ShapeSysTokens::kFull: {
++      const int full = std::min(size.width(), size.height()) / 2;
++      return std::min(full, ScaleCornerRadius(full));
++    }
+     default:
+       return 0;
+--- a/ui/views/layout/layout_provider.h
++++ b/ui/views/layout/layout_provider.h
+@@ -243,4 +243,8 @@
+ 
+   // Returns the corner radius specific to the given emphasis.
++  // Browser-wide native UI roundness. Values are percentages of the default.
++  static void SetCornerRadiusScale(int percent);
++  static int ScaleCornerRadius(int radius);
++
+   virtual int GetCornerRadiusMetric(Emphasis emphasis,
+                                     const gfx::Size& size) const;
+--- a/ui/views/widget/widget.cc
++++ b/ui/views/widget/widget.cc
+@@ -1658,4 +1658,13 @@
+ }
+ 
++void Widget::RefreshViewGeometry() {
++  last_color_provider_key_.reset();
++  ThemeChanged();
++  if (root_view_) {
++    root_view_->InvalidateLayout();
++    root_view_->SchedulePaint();
++  }
++}
++
+ void Widget::DeviceScaleFactorChanged(float old_device_scale_factor,
+                                       float new_device_scale_factor) {
+--- a/ui/views/widget/widget.h
++++ b/ui/views/widget/widget.h
+@@ -1197,4 +1197,7 @@
+   void ThemeChanged();
+ 
++  // Recompute theme-dependent geometry after a shape setting changes.
++  void RefreshViewGeometry();
++
+   // Notifies the view hierarchy contained in this widget that the device scale
+   // factor changed.

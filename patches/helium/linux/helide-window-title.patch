@@ -1,0 +1,39 @@
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -33,4 +33,5 @@
+ #include "base/notreached.h"
+ #include "base/scoped_observation.h"
++#include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/stringprintf.h"
+@@ -4306,4 +4307,10 @@
+   }
+ 
++  // The window title shows the number of tabs.
++  if (change.type() == TabStripModelChange::kInserted ||
++      change.type() == TabStripModelChange::kRemoved) {
++    UpdateTitleBar();
++  }
++
+   if (change.type() != TabStripModelChange::kInserted) {
+     return;
+@@ -4407,7 +4414,17 @@
+ 
+ std::u16string BrowserView::GetWindowTitle() const {
++  const auto* metadata = WindowMetadataController::From(browser_.get());
++  // Helide names ordinary browser windows by their tab count, such as
++  // "Helide - (3 Tabs)", rather than by the page shown. A title the user gave
++  // the window still wins. The accessible title keeps the page title.
++  if (browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&
++      metadata->user_title().empty()) {
++    const int count = browser_->GetTabStripModel()->count();
++    return base::StrCat({l10n_util::GetStringUTF16(IDS_PRODUCT_NAME), u" - (",
++                         base::NumberToString16(count),
++                         count == 1 ? u" Tab)" : u" Tabs)"});
++  }
+   std::u16string title =
+-      WindowMetadataController::From(browser_.get())
+-          ->GetWindowTitleForCurrentTab(true /* include_app_name */);
++      metadata->GetWindowTitleForCurrentTab(true /* include_app_name */);
+ #if BUILDFLAG(IS_MAC)
+   bool any_tab_playing_audio = false;

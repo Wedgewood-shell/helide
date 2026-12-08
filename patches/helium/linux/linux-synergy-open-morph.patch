@@ -1,0 +1,159 @@
+--- a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
+@@ -22,4 +22,5 @@
+ #include "ui/gfx/animation/tween.h"
+ #include "ui/views/animation/animation_builder.h"
++#include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/scroll_view.h"
+ #include "ui/views/view.h"
+@@ -52,28 +53,4 @@
+   return views::IsViewClass<TabView>(view) &&
+          helium::UsesSynergyTabFrames(view);
+-}
+-
+-void FadeInNewTabButton(views::View& button, base::TimeDelta delay) {
+-  // Rapid opens and closes reuse a fade that is already running, rather than
+-  // dropping the button back to transparent each time.
+-  if (!button.layer()) {
+-    return;
+-  }
+-  // A tab opened while the last row was handing its place to the button:
+-  // the handoff is over, and the button fades back in below the new tab.
+-  if (button.GetProperty(&helium::kSynergyNewTabHandoff)) {
+-    button.ClearProperty(&helium::kSynergyNewTabHandoff);
+-    button.ClearProperty(&helium::kSynergyNewTabHandoffReleased);
+-    button.layer()->GetAnimator()->AbortAllAnimations();
+-  } else if (button.layer()->GetAnimator()->IsAnimatingProperty(
+-                 ui::LayerAnimationElement::OPACITY)) {
+-    return;
+-  }
+-  button.layer()->SetOpacity(0.0f);
+-  views::AnimationBuilder()
+-      .Once()
+-      .Offset(delay)
+-      .SetDuration(base::Milliseconds(200) - delay)
+-      .SetOpacity(button.layer(), 1.0f, gfx::Tween::EASE_OUT);
+ }
+ 
+@@ -296,12 +273,28 @@
+     auto* button = helium::FindSynergyNewTabButton(
+         helium::GetSynergyTabFrameRoot(host));
+-    if (button && button->GetProperty(&helium::kSynergyOpeningFromButton)) {
+-      button->ClearProperty(&helium::kSynergyOpeningFromButton);
+-      view->SetProperty(kPreviousCollectionBounds, button->GetBoundsInScreen());
++    auto* label_button = views::AsViewClass<views::LabelButton>(button);
++    if (label_button &&
++        label_button->GetProperty(&helium::kSynergyOpeningFromButton)) {
++      label_button->ClearProperty(&helium::kSynergyOpeningFromButton);
++      // The button becomes the new tab where it is: the row appears in its
++      // place at once (it does not grow or slide), and morphs from the
++      // button's plus and label into its own favicon and title. The real
++      // button, now pushed below it, fades in once the morph is done.
+       view->SetProperty(kOpeningFromNewTabButton, true);
+-      view->SetPaintToLayer();
+-      view->layer()->SetFillsBoundsOpaquely(false);
+-      view->layer()->SetOpacity(0.6f);
+-      FadeInNewTabButton(*button, base::Milliseconds(55));
++      static_cast<TabView*>(view)->StartSynergyOpenMorph(
++          label_button->GetImage(views::Button::STATE_NORMAL),
++          std::u16string(label_button->GetText()));
++      if (label_button->layer()) {
++        label_button->ClearProperty(&helium::kSynergyNewTabHandoff);
++        label_button->ClearProperty(&helium::kSynergyNewTabHandoffReleased);
++        label_button->ClearProperty(&helium::kSynergyNewTabHandoffHost);
++        label_button->layer()->GetAnimator()->AbortAllAnimations();
++        label_button->layer()->SetOpacity(0.0f);
++        views::AnimationBuilder()
++            .Once()
++            .Offset(base::Milliseconds(180))
++            .SetDuration(base::Milliseconds(160))
++            .SetOpacity(label_button->layer(), 1.0f, gfx::Tween::EASE_OUT);
++      }
+       return LayoutManagerBase::OnViewAdded(host, view);
+     }
+@@ -847,4 +840,8 @@
+           child_view->layer()->SetOpacity(1.0f);
+         }
++      } else if (child_view->GetProperty(kOpeningFromNewTabButton)) {
++        // A tab opened from the Synergy New Tab button: in place at once.
++        interpolated_child.bounds = host_offsets.InterpolateChildBounds(
++            value, target_it->second.bounds, target_it->second.bounds);
+       } else if (!delegate_->ShouldSnapToTarget(*child_view)) {
+         // Added child.
+@@ -858,9 +855,4 @@
+           interpolated_child.bounds = host_offsets.InterpolateChildBounds(
+               value, initial_bounds, target_it->second.bounds);
+-          if (child_view->GetProperty(kOpeningFromNewTabButton) &&
+-              child_view->layer()) {
+-            child_view->layer()->SetOpacity(0.6f +
+-                                            0.4f * static_cast<float>(value));
+-          }
+         } else {
+           gfx::Rect initial_bounds = target_it->second.bounds;
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -438,4 +438,21 @@
+ }
+ 
++void TabView::StartSynergyOpenMorph(const gfx::ImageSkia& icon,
++                                    const std::u16string& text) {
++  synergy_morph_icon_ = icon;
++  synergy_morph_text_ = text;
++  synergy_open_morph_.Start();
++  for (views::View* child : children()) {
++    child->SetPaintToLayer();
++    child->layer()->SetFillsBoundsOpaquely(false);
++    child->layer()->SetOpacity(0.0f);
++    views::AnimationBuilder()
++        .Once()
++        .SetDuration(base::Milliseconds(200))
++        .SetOpacity(child->layer(), 1.0f, gfx::Tween::EASE_IN_OUT);
++  }
++  SchedulePaint();
++}
++
+ bool TabView::HoldForSynergyNewTabHandoff() {
+   views::View* button = synergy_morph_button_.view();
+@@ -936,4 +953,22 @@
+     return;
+   }
++  if (synergy_open_morph_.is_animating()) {
++    // The New Tab button's plus and darker label fade out as the tab's own
++    // favicon and lighter title fade in at the same place.
++    const uint8_t alpha = static_cast<uint8_t>(
++        (1.0 - synergy_open_morph_.GetCurrentValue()) * 255);
++    const gfx::Rect icon = icon_->bounds();
++    canvas->DrawImageInt(
++        synergy_morph_icon_,
++        icon.x() + (icon.width() - synergy_morph_icon_.width()) / 2,
++        icon.y() + (icon.height() - synergy_morph_icon_.height()) / 2, alpha);
++    const SkColor text_color =
++        GetColorProvider()->GetColor(kColorToolbarButtonIconDisabled);
++    gfx::Rect text = title_->bounds();
++    text.set_width(std::max(text.width(), width() - text.x()));
++    canvas->DrawStringRect(
++        synergy_morph_text_, title_->font_list(),
++        SkColorSetA(text_color, SkColorGetA(text_color) * alpha / 255), text);
++  }
+   if (GetProperty(&helium::kSynergyFrameInOverlay)) {
+     return;
+--- a/chrome/browser/ui/views/tabs/common/tab_view.h
++++ b/chrome/browser/ui/views/tabs/common/tab_view.h
+@@ -123,4 +123,9 @@
+   // Returns true while it must stay; the first call starts the handoff.
+   bool HoldForSynergyNewTabHandoff();
++
++  // A tab opened from the Synergy New Tab button morphs out of it: the
++  // button's plus and label fade into the tab's favicon and title.
++  void StartSynergyOpenMorph(const gfx::ImageSkia& icon,
++                             const std::u16string& text);
+   bool split() const { return split_; }
+   bool pinned() const { return pinned_; }
+@@ -278,4 +283,7 @@
+   // Set when closing the last row: the row morphs into the New Tab button.
+   views::ViewTracker synergy_morph_button_;
++  gfx::LinearAnimation synergy_open_morph_{base::Milliseconds(200),
++                                           gfx::LinearAnimation::kDefaultFrameRate,
++                                           this};
+   gfx::ImageSkia synergy_morph_icon_;
+   std::u16string synergy_morph_text_;

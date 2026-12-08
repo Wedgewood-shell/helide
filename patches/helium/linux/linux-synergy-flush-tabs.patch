@@ -1,0 +1,127 @@
+--- a/chrome/browser/ui/views/helium/helium_synergy_controller.cc
++++ b/chrome/browser/ui/views/helium/helium_synergy_controller.cc
+@@ -63,4 +63,15 @@
+ namespace {
+ 
++void InvalidateTabLayouts(views::View* view) {
++  if (!view) {
++    return;
++  }
++  for (views::View* child : view->children()) {
++    InvalidateTabLayouts(child);
++  }
++  view->InvalidateLayout();
++  view->SchedulePaint();
++}
++
+ // Below this width (a collapsed strip) the address bar becomes an icon and the
+ // toolbar shows only the app menu.
+@@ -553,4 +564,11 @@
+ 
+   content->SetProperty(&kSynergyTabFrames, true);
++  auto* new_tab_container = region()->GetBottomContainer();
++  if (const auto* margins = new_tab_container->GetProperty(views::kMarginsKey)) {
++    new_tab_container->SetProperty(
++        views::kMarginsKey, gfx::Insets::TLBR(margins->top(), 0,
++                                               margins->bottom(), 0));
++  }
++  InvalidateTabLayouts(region()->GetTabStripView());
+   // The small gap below the row stays when the address bar is hidden.
+   top_row_ = content->AddChildViewAt(
+@@ -625,4 +643,18 @@
+     views::View* const parent = top_row_->parent();
+     parent->ClearProperty(&kSynergyTabFrames);
++    if (auto* region_view = region()) {
++      if (auto* new_tab_container = region_view->GetBottomContainer()) {
++        if (const auto* margins =
++                new_tab_container->GetProperty(views::kMarginsKey)) {
++          const int padding = GetLayoutConstant(
++              LayoutConstant::kVerticalTabStripHorizontalPadding);
++          new_tab_container->SetProperty(
++              views::kMarginsKey,
++              gfx::Insets::TLBR(margins->top(), padding, margins->bottom(),
++                                padding));
++        }
++      }
++      InvalidateTabLayouts(region_view->GetTabStripView());
++    }
+     SynergyTopRow* const row = top_row_;
+     row->SetLocationBar(nullptr);
+--- a/chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.cc
++++ b/chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.cc
+@@ -114,5 +114,5 @@
+     if (shape.synergy_frame) {
+       gfx::RectF bounds = shape.bounds;
+-      bounds.Inset(1);
++      bounds.Inset(gfx::InsetsF::VH(1, 0));
+       PaintSynergyTabFrame(canvas, bounds, kSynergySelection, true);
+       if (shape.label) {
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
+@@ -11,4 +11,5 @@
+ #include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h"
++#include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h"
+@@ -275,7 +276,8 @@
+   // While collapsed, the outline around the pins extends into the side
+   // padding, so that the pins stay as wide as the unpinned tabs.
+-  int pinned_horizontal_padding = region_horizontal_padding;
++  const bool synergy = helium::UsesSynergyTabFrames(tab_strip_view);
++  int pinned_horizontal_padding = synergy ? 0 : region_horizontal_padding;
+   const auto* pinned_container = tab_strip_view->GetPinnedTabsContainer();
+-  if (tab_strip_view->is_collapsed_ && pinned_container) {
++  if (!synergy && tab_strip_view->is_collapsed_ && pinned_container) {
+     pinned_horizontal_padding -= pinned_container->GetInsets().left();
+   }
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -83,4 +83,5 @@
+ #include "ui/gfx/color_utils.h"
+ #include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/insets_f.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+@@ -866,5 +867,5 @@
+   if (IsClosing()) {
+     gfx::RectF bounds(GetLocalBounds());
+-    bounds.Inset(1);
++    bounds.Inset(gfx::InsetsF::VH(1, 0));
+     helium::PaintSynergyTabFrame(canvas, bounds, helium::kSynergyClose, true,
+                                  synergy_close_sweep_.GetCurrentValue(), -1);
+@@ -877,5 +878,5 @@
+   if (selected || hovered_) {
+     gfx::RectF bounds(GetLocalBounds());
+-    bounds.Inset(1);
++    bounds.Inset(gfx::InsetsF::VH(1, 0));
+     helium::PaintSynergyTabFrame(
+         canvas, bounds, selected ? helium::kSynergySelection : SK_ColorWHITE,
+@@ -1484,5 +1485,8 @@
+ 
+ bool TabView::IsInExpandOnHover(int width) const {
+-  return collapsed_ && width > CollapsedWidth();
++  const int collapsed_width =
++      helium::UsesSynergyTabFrames(this) ? GetVerticalTabStripCollapsedWidth()
++                                        : CollapsedWidth();
++  return collapsed_ && width > collapsed_width;
+ }
+ 
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
+@@ -10,4 +10,5 @@
+ #include "base/numerics/safe_conversions.h"
+ #include "chrome/browser/ui/layout_constants.h"
++#include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_group_view.h"
+@@ -80,6 +81,8 @@
+   auto collapse_state = UnpinnedTabContainerView().GetTabStripCollapseState();
+ 
++  const bool synergy = helium::UsesSynergyTabFrames(&UnpinnedTabContainerView());
+   const int horizontal_padding =
+-      GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
++      synergy ? 0 : GetLayoutConstant(
++                        LayoutConstant::kVerticalTabStripHorizontalPadding);
+ 
+   for (auto* child : children) {

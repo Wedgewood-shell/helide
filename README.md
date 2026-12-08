@@ -197,6 +197,12 @@ build/About text identifying this as a personal Linux build for the Motobook
 60 Pro. Upstream Helium and Chromium versions and copyright attribution remain
 visible. The version number currently follows the pinned Helium base.
 
+Ordinary browser windows are titled by their tab count, such as
+`Helide - (3 Tabs)`, instead of by the current page
+([`helide-window-title.patch`](patches/helium/linux/helide-window-title.patch)).
+A name given with **Name window** still takes precedence, popup and app windows
+keep their usual titles, and the accessible window title still reads the page.
+
 Helium's runtime identifiers are renamed too:
 
 | What | Helium | Helide |
@@ -262,6 +268,13 @@ Settings branding and preserved upstream copyright:
 cd mcp
 HELIDE_TEST_EXECUTABLE="$(realpath ../build/src/out/Default/helide)" npm test
 ```
+
+## UI roundness
+
+On Linux, **Settings → Appearance → UI roundness** offers **Square**,
+**Subtle**, **Default**, and **Extra rounded**. The setting applies across
+Helide windows without a restart and adjusts browser chrome, not website
+styling. System-drawn window decorations aren't affected.
 
 ## Build
 
@@ -479,6 +492,27 @@ How it works, and its limits:
 ## Switch tabs with three-finger swipes
 
 This is the Linux version of ChromeOS tab scrubbing, extended to two axes and made continuous.
+
+With **Synergy mode** in the vertical tab layout, the selection brackets follow
+vertical scrubs. A deliberate three-finger horizontal swipe in either direction
+closes the active tab on release. While the fingers move, the tab plays the
+first half of the close animation, its border turning from blue to pink as the
+brackets travel anticlockwise; releasing past the close distance finishes it.
+Closing a tab any other way plays the whole sweep as the remaining rows shift
+upward; the sweep does not delay the close. Selection and close sweeps always
+run to the end, however quickly tabs are switched, opened, or closed.
+Opening a tab at the end of the strip (the New Tab button, Ctrl+T, or a link
+opened there) turns the button into the new tab where it stands: nothing
+slides, the plus becomes the tab’s icon and the darker label lightens into its
+title, and a fresh New Tab button fades in below it. Closing a row never collapses it: it keeps its place while
+its close sweep plays, its favicon and title fade, and the rows below slide up
+beneath it. Closing the last row morphs it into the New Tab button (plus icon,
+darker “New Tab”), while the real button fades out and reappears in that place.
+Rows are 40 DIPs tall and sit edge to edge, flush with the top of the window;
+the New Tab button matches them and marks hover with white corner brackets.
+Short or
+cancelled swipes leave the tab open. Outside Synergy mode, horizontal swipes
+keep their split-view behavior.
 
 - **Swipe up or down** with three fingers to move through the tab strip. A glow slides over the tab list with your fingers, between rows as well as on them, and it stops at the first and last tab instead of wrapping. The active tab and the page do not change while your fingers are down.
 - **Lift your fingers** to switch to the tab nearest the glow. Going out and coming back to where you started switches nothing, and a swipe the compositor cancels switches nothing.

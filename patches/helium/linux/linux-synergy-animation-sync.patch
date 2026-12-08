@@ -1,0 +1,253 @@
+--- a/chrome/browser/ui/views/helium/helium_tab_scrubber.cc
++++ b/chrome/browser/ui/views/helium/helium_tab_scrubber.cc
+@@ -101,4 +101,5 @@
+   window_observation_.Reset();
+   window_ = nullptr;
++  ClearClosePreview();
+   closing_contents_.reset();
+   RemoveOverlay();
+@@ -191,4 +192,5 @@
+     case State::kClosingTab:
+       close_distance_ += dx;
++      UpdateClosePreview();
+       return;
+     case State::kIgnored:
+@@ -206,4 +208,11 @@
+       close_distance_ = carry;
+       state_ = State::kClosingTab;
++      const int active = model->active_index();
++      for (const TabItem& item : GatherTabs()) {
++        if (item.model_index == active) {
++          closing_tab_view_.SetView(item.view);
++        }
++      }
++      UpdateClosePreview();
+     } else {
+       state_ = State::kIgnored;
+@@ -303,4 +312,7 @@
+       closing_contents_.reset();
+     }
++    // A closed tab carries the preview into its close animation; any other
++    // tab (a short or cancelled swipe, a blocked close) eases back.
++    ClearClosePreview();
+     return;
+   }
+@@ -359,4 +371,20 @@
+ bool TabScrubber::HasSynergyTabFrames() {
+   return UsesSynergyTabFrames(FindTabStripView());
++}
++
++void TabScrubber::UpdateClosePreview() {
++  if (auto* tab = views::AsViewClass<TabView>(closing_tab_view_.view())) {
++    // The first half of the close animation follows the fingers, reaching
++    // half way exactly at the distance that closes the tab.
++    tab->SetSynergyClosePreview(
++        0.5 * std::min(1.0, std::abs(close_distance_) / kCloseSwipeDistance));
++  }
++}
++
++void TabScrubber::ClearClosePreview() {
++  if (auto* tab = views::AsViewClass<TabView>(closing_tab_view_.view())) {
++    tab->ClearSynergyClosePreview();
++  }
++  closing_tab_view_.SetView(nullptr);
+ }
+ 
+--- a/chrome/browser/ui/views/helium/helium_tab_scrubber.h
++++ b/chrome/browser/ui/views/helium/helium_tab_scrubber.h
+@@ -147,4 +147,8 @@
+   double close_distance_ = 0;
+   base::WeakPtr<content::WebContents> closing_contents_;
++  // The tab the swipe is closing, which previews the close as it moves.
++  views::ViewTracker closing_tab_view_;
++  void UpdateClosePreview();
++  void ClearClosePreview();
+   SwipeAxisLock axis_lock_;
+   SwipeAxisLock::Axis axis_ = SwipeAxisLock::Axis::kUndecided;
+--- a/chrome/browser/ui/views/tabs/common/synergy_tab_frame.h
++++ b/chrome/browser/ui/views/tabs/common/synergy_tab_frame.h
+@@ -13,4 +13,5 @@
+ #include "ui/gfx/animation/tween.h"
+ #include "ui/gfx/canvas.h"
++#include "ui/gfx/color_utils.h"
+ #include "ui/gfx/geometry/rect_f.h"
+ #include "ui/views/view.h"
+@@ -64,4 +65,12 @@
+ inline constexpr SkColor kSynergySelection = SkColorSetRGB(0x86, 0x98, 0xDF);
+ inline constexpr SkColor kSynergyClose = SkColorSetRGB(0xF7, 0x76, 0x8E);
++
++// The close animation turns the selection colour into the close colour as its
++// brackets travel, so a partly swiped close reads as partly closed.
++inline SkColor SynergyCloseColor(double phase) {
++  return color_utils::AlphaBlend(
++      kSynergyClose, kSynergySelection,
++      static_cast<float>(std::clamp(phase, 0.0, 1.0)));
++}
+ 
+ // Each corner is a segment on a clockwise perimeter. Advance its ends at
+--- a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
+@@ -17,4 +17,6 @@
+ #include "ui/base/class_property.h"
+ #include "ui/compositor/layer.h"
++#include "ui/compositor/layer_animation_element.h"
++#include "ui/compositor/layer_animator.h"
+ #include "ui/gfx/animation/animation.h"
+ #include "ui/gfx/animation/tween.h"
+@@ -47,6 +49,15 @@
+ DEFINE_UI_CLASS_PROPERTY_KEY(bool, kOpeningFromNewTabButton, false)
+ 
++bool IsSynergyTab(const views::View* view) {
++  return views::IsViewClass<TabView>(view) &&
++         helium::UsesSynergyTabFrames(view);
++}
++
+ void FadeInNewTabButton(views::View& button, base::TimeDelta delay) {
+-  if (!button.layer()) {
++  // Rapid opens and closes reuse a fade that is already running, rather than
++  // dropping the button back to transparent each time.
++  if (!button.layer() ||
++      button.layer()->GetAnimator()->IsAnimatingProperty(
++          ui::LayerAnimationElement::OPACITY)) {
+     return;
+   }
+@@ -690,5 +701,11 @@
+   }
+ 
+-  if (delegate_->ShouldAnimateOpacityForAddAndRemove(*child_view)) {
++  if (IsSynergyTab(child_view)) {
++    // The red close sweep must stay visible while the row collapses, even if
++    // the tab was still fading in from a quick open.
++    if (child_view->layer()) {
++      child_view->layer()->SetOpacity(1.0f);
++    }
++  } else if (delegate_->ShouldAnimateOpacityForAddAndRemove(*child_view)) {
+     // Removed views should animate opacity from fully opaque to invisible.
+     child_view->SetPaintToLayer();
+@@ -912,5 +929,5 @@
+       interpolated_child.bounds = host_offsets.InterpolateChildBounds(
+           value, start_it->second.bounds, target_bounds);
+-      if (child_view->layer()) {
++      if (child_view->layer() && !IsSynergyTab(child_view)) {
+         child_view->layer()->SetOpacity(static_cast<float>(1.0 - value));
+       }
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -5,4 +5,5 @@
+ #include "chrome/browser/ui/views/tabs/common/tab_view.h"
+ 
++#include <algorithm>
+ #include <optional>
+ #include <string>
+@@ -865,9 +866,15 @@
+   }
+   views::View::OnPaint(canvas);
+-  if (IsClosing()) {
++  if (IsClosing() || synergy_close_preview_.GetCurrentValue() > 0) {
++    const double phase =
++        IsClosing() ? synergy_close_start_ +
++                          (1 - synergy_close_start_) *
++                              synergy_close_sweep_.GetCurrentValue()
++                    : synergy_close_preview_.GetCurrentValue();
+     gfx::RectF bounds(GetLocalBounds());
+     bounds.Inset(gfx::InsetsF::VH(1, 0));
+-    helium::PaintSynergyTabFrame(canvas, bounds, helium::kSynergyClose, true,
+-                                 synergy_close_sweep_.GetCurrentValue(), -1);
++    helium::PaintSynergyTabFrame(canvas, bounds,
++                                 helium::SynergyCloseColor(phase), true, phase,
++                                 -1);
+     return;
+   }
+@@ -875,13 +882,15 @@
+     return;
+   }
+-  const bool selected = active_ || selected_ || synergy_sweep_.is_animating();
+-  if (selected || hovered_) {
++  // A sweep always runs to the end, even if the tab was left mid-way: the
++  // brackets finish their lap, but only a selected tab keeps its box.
++  const bool selected = active_ || selected_;
++  const bool sweeping = synergy_sweep_.is_animating();
++  if (selected || sweeping || hovered_) {
+     gfx::RectF bounds(GetLocalBounds());
+     bounds.Inset(gfx::InsetsF::VH(1, 0));
+     helium::PaintSynergyTabFrame(
+-        canvas, bounds, selected ? helium::kSynergySelection : SK_ColorWHITE,
+-        selected, synergy_sweep_.is_animating()
+-                      ? synergy_sweep_.GetCurrentValue()
+-                      : 0.0);
++        canvas, bounds,
++        selected || sweeping ? helium::kSynergySelection : SK_ColorWHITE,
++        selected, sweeping ? synergy_sweep_.GetCurrentValue() : 0.0);
+   }
+ }
+@@ -894,4 +903,20 @@
+     SchedulePaint();
+   }
++}
++
++void TabView::SetSynergyClosePreview(double progress) {
++  if (IsClosing() || !helium::UsesSynergyTabFrames(this)) {
++    return;
++  }
++  synergy_close_preview_.Reset(std::clamp(progress, 0.0, 0.5));
++  SchedulePaint();
++}
++
++void TabView::ClearSynergyClosePreview() {
++  if (IsClosing() || synergy_close_preview_.GetCurrentValue() == 0) {
++    return;
++  }
++  synergy_close_preview_.SetSlideDuration(base::Milliseconds(150));
++  synergy_close_preview_.Hide();
+ }
+ 
+@@ -1139,4 +1164,9 @@
+   if (helium::UsesSynergyTabFrames(this) &&
+       gfx::Animation::ShouldRenderRichAnimation()) {
++    // A swipe has already played the first half; finish from there.
++    synergy_close_start_ = synergy_close_preview_.GetCurrentValue();
++    synergy_close_preview_.Reset(0);
++    synergy_close_sweep_.SetDuration(
++        base::Milliseconds(180) * (1 - synergy_close_start_));
+     synergy_close_sweep_.Start();
+     SchedulePaint();
+@@ -1213,8 +1243,4 @@
+   if (active_ && !was_active) {
+     StartSynergySelectionSweep();
+-  } else if (!active_ && was_active && synergy_sweep_.is_animating()) {
+-    // Fast keyboard switching must not leave a trail of selected boxes.
+-    synergy_sweep_.Stop();
+-    SchedulePaint();
+   }
+   split_ = tab->IsSplit();
+--- a/chrome/browser/ui/views/tabs/common/tab_view.h
++++ b/chrome/browser/ui/views/tabs/common/tab_view.h
+@@ -27,4 +27,5 @@
+ #include "ui/gfx/animation/animation_delegate.h"
+ #include "ui/gfx/animation/linear_animation.h"
++#include "ui/gfx/animation/slide_animation.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/views/context_menu_controller.h"
+@@ -110,4 +111,9 @@
+   bool IsHovering() const { return hovered_; }
+   bool IsClosing() const { return !collection_node_; }
++
++  // Three-finger close in Synergy mode: shows the first part of the close
++  // animation (0 to 0.5) while the fingers move. Clearing it eases back.
++  void SetSynergyClosePreview(double progress);
++  void ClearSynergyClosePreview();
+   bool split() const { return split_; }
+   bool pinned() const { return pinned_; }
+@@ -257,5 +263,11 @@
+                                       gfx::LinearAnimation::kDefaultFrameRate,
+                                       this};
+-  gfx::LinearAnimation synergy_close_sweep_{base::Milliseconds(200),
++  // Progress of a swipe-driven close preview, 0 to 0.5.
++  gfx::SlideAnimation synergy_close_preview_{this};
++  // Where the close animation started: 0, or the preview reached by a swipe.
++  double synergy_close_start_ = 0;
++  // Shorter than the 200 ms row collapse, so it always completes before the
++  // closing row is removed, however quickly tabs are closed.
++  gfx::LinearAnimation synergy_close_sweep_{base::Milliseconds(180),
+                                             gfx::LinearAnimation::kDefaultFrameRate,
+                                             this};

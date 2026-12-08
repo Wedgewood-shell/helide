@@ -1,0 +1,18 @@
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -1207,5 +1207,15 @@
+   CHECK(index != TabStripModel::kNoTab);
+ 
++  const bool was_active = active_;
+   active_ = tab_strip_model->IsTabInForeground(index);
++  // Any activation (Ctrl+Tab, Ctrl+PgUp/PgDn, Ctrl+1-9, scrubbing, a new
++  // tab, a closed neighbour) sweeps the brackets, not only clicks.
++  if (active_ && !was_active) {
++    StartSynergySelectionSweep();
++  } else if (!active_ && was_active && synergy_sweep_.is_animating()) {
++    // Fast keyboard switching must not leave a trail of selected boxes.
++    synergy_sweep_.Stop();
++    SchedulePaint();
++  }
+   split_ = tab->IsSplit();
+   pinned_ = tab->IsPinned();

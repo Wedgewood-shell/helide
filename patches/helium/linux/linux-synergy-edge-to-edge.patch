@@ -1,0 +1,158 @@
+--- a/chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.cc
++++ b/chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.cc
+@@ -114,5 +114,4 @@
+     if (shape.synergy_frame) {
+       gfx::RectF bounds = shape.bounds;
+-      bounds.Inset(gfx::InsetsF::VH(1, 0));
+       PaintSynergyTabFrame(canvas, bounds, kSynergySelection, true);
+       if (shape.label) {
+--- a/chrome/browser/ui/views/tabs/common/helium_pinned_tab_container_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/helium_pinned_tab_container_view_vertical_layout.cc
+@@ -13,4 +13,5 @@
+ #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h"
+ #include "chrome/browser/ui/views/tabs/common/split_tab_view.h"
++#include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
+ #include "ui/gfx/geometry/insets.h"
+@@ -41,9 +42,11 @@
+                                                                         : 1.0f),
+       static_cast<float>(num_children));
++  const bool synergy = helium::UsesSynergyTabFrames(&PinnedTabContainerView());
+   const int min_height =
+       base::ClampCeil(
+-          GetLayoutConstant(LayoutConstant::kVerticalTabPinnedHeight) *
++          (synergy ? helium::kSynergyTabHeight
++                   : GetLayoutConstant(LayoutConstant::kVerticalTabPinnedHeight)) *
+           min_rows) +
+-      (min_rows > 1 ? PinnedTabContainerView::kTabPadding : 0) +
++      (min_rows > 1 && !synergy ? PinnedTabContainerView::kTabPadding : 0) +
+       PinnedTabContainerView().GetInsets().height();
+   return gfx::Size(GetLayoutConstant(LayoutConstant::kVerticalTabMinWidth),
+@@ -62,4 +65,8 @@
+   // Pins are laid out within the container's outline, if any.
+   const gfx::Insets insets = PinnedTabContainerView().GetInsets();
++  // Synergy pins sit edge to edge, like the other rows.
++  const int tab_padding = helium::UsesSynergyTabFrames(&PinnedTabContainerView())
++                              ? 0
++                              : PinnedTabContainerView::kTabPadding;
+ 
+   int total_width = 0;
+@@ -105,5 +112,5 @@
+       const int max_slots_per_row = std::max(
+           1, (*row_width - slot_width) /
+-                     (slot_width + PinnedTabContainerView::kTabPadding) +
++                     (slot_width + tab_padding) +
+                  1);
+       const int num_rows =
+@@ -139,7 +146,7 @@
+     return insets.left() +
+            (row_width
+-                ? index * (*row_width + PinnedTabContainerView::kTabPadding) /
++                ? index * (*row_width + tab_padding) /
+                       slots_per_row
+-                : index * (slot_width + PinnedTabContainerView::kTabPadding));
++                : index * (slot_width + tab_padding));
+   };
+ 
+@@ -159,5 +166,5 @@
+     const bool takes_space = !drag_data || !drag_data->should_float;
+     if (takes_space && row_slots > 0 && row_slots + slots > slots_per_row) {
+-      y = total_height + PinnedTabContainerView::kTabPadding;
++      y = total_height + tab_padding;
+       row_slots = 0;
+     }
+@@ -167,5 +174,5 @@
+     const int end_slot = std::min(first_slot + slots, slots_per_row);
+     const int child_width = get_slot_x(end_slot) -
+-                            PinnedTabContainerView::kTabPadding -
++                            tab_padding -
+                             get_slot_x(first_slot);
+     gfx::Rect bounds =
+--- a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
++++ b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
+@@ -9,4 +9,5 @@
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/views/tabs/common/dragged_tabs_container.h"
++#include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view_horizontal_layout.h"
+ #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view_vertical_layout.h"
+@@ -288,4 +289,15 @@
+ }
+ 
++gfx::Insets PinnedTabContainerView::GetInsets() const {
++  return helium::UsesSynergyTabFrames(this) ? gfx::Insets()
++                                            : TabCollectionZOrderManager::GetInsets();
++}
++
++void PinnedTabContainerView::OnPaintBorder(gfx::Canvas* canvas) {
++  if (!helium::UsesSynergyTabFrames(this)) {
++    TabCollectionZOrderManager::OnPaintBorder(canvas);
++  }
++}
++
+ void PinnedTabContainerView::ResetCollectionNode() {
+   collapsed_state_changed_subscription_ = {};
+--- a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h
++++ b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h
+@@ -55,4 +55,9 @@
+       const gfx::Point& loc_in_container);
+ 
++  // views::View:
++  // Synergy rows run edge to edge, so the pins drop their outline there.
++  gfx::Insets GetInsets() const override;
++  void OnPaintBorder(gfx::Canvas* canvas) override;
++
+  private:
+   friend class PinnedTabContainerViewVerticalLayout;
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
+@@ -271,6 +271,9 @@
+       GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
+ 
+-  // Pins are spaced from the unpinned tabs like from the sides.
+-  const int region_vertical_padding = region_horizontal_padding;
++  // Pins are spaced from the unpinned tabs like from the sides, except in
++  // Synergy mode, where rows run edge to edge.
++  const int region_vertical_padding =
++      helium::UsesSynergyTabFrames(tab_strip_view) ? 0
++                                                   : region_horizontal_padding;
+ 
+   // While collapsed, the outline around the pins extends into the side
+@@ -300,5 +303,5 @@
+       unpinned_preferred_height != 0
+           ? region_vertical_padding
+-          : region_vertical_padding - kNewTabButtonTopGap;
++          : std::max(0, region_vertical_padding - kNewTabButtonTopGap);
+ 
+   // If the height is bounded, calculate the available space for laying out the
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -916,5 +916,4 @@
+     }
+     gfx::RectF bounds(GetLocalBounds());
+-    bounds.Inset(gfx::InsetsF::VH(1, 0));
+     helium::PaintSynergyTabFrame(canvas, bounds,
+                                  helium::SynergyCloseColor(phase), true, phase,
+@@ -931,5 +930,4 @@
+   if (selected || sweeping || hovered_) {
+     gfx::RectF bounds(GetLocalBounds());
+-    bounds.Inset(gfx::InsetsF::VH(1, 0));
+     helium::PaintSynergyTabFrame(
+         canvas, bounds,
+--- a/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
+@@ -54,5 +54,5 @@
+       size_bounds.width().value_or(tabs::kVerticalTabStripUncollapsedMaxWidth);
+   const int height =
+-      !TabView().pinned_ && helium::UsesSynergyTabFrames(&TabView())
++      helium::UsesSynergyTabFrames(&TabView())
+           ? helium::kSynergyTabHeight
+           : GetLayoutConstant(TabView().pinned_
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.cc
+@@ -74,5 +74,4 @@
+   if (GetState() == STATE_HOVERED || GetState() == STATE_PRESSED) {
+     gfx::RectF bounds(GetLocalBounds());
+-    bounds.Inset(gfx::InsetsF::VH(1, 0));
+     helium::PaintSynergyTabFrame(canvas, bounds, SK_ColorWHITE,
+                                  /*draw_box=*/false);

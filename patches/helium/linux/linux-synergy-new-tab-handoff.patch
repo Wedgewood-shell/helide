@@ -1,0 +1,176 @@
+--- a/chrome/browser/ui/views/tabs/common/synergy_tab_frame.h
++++ b/chrome/browser/ui/views/tabs/common/synergy_tab_frame.h
+@@ -18,4 +18,5 @@
+ #include "ui/gfx/geometry/rect_f.h"
+ #include "ui/views/view.h"
++#include "ui/views/view_class_properties.h"
+ 
+ namespace helium {
+@@ -43,4 +44,9 @@
+     false, "SynergyNewTabHandoffReleased", false, nullptr};
+ 
++// The container still holding the row that morphed into the button. The row
++// stays until the button is shown in its place; then the container drops it.
++inline constexpr ui::ClassProperty<views::View*> kSynergyNewTabHandoffHost{
++    nullptr, "SynergyNewTabHandoffHost", false, nullptr};
++
+ inline void RestoreSynergyNewTabButton(views::View* button) {
+   if (!button || !button->GetProperty(&kSynergyNewTabHandoff)) {
+@@ -49,4 +55,8 @@
+   button->ClearProperty(&kSynergyNewTabHandoff);
+   button->ClearProperty(&kSynergyNewTabHandoffReleased);
++  if (views::View* host = button->GetProperty(&kSynergyNewTabHandoffHost)) {
++    button->ClearProperty(&kSynergyNewTabHandoffHost);
++    host->InvalidateLayout();
++  }
+   if (button->layer()) {
+     button->layer()->GetAnimator()->AbortAllAnimations();
+--- a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
+@@ -1138,5 +1138,11 @@
+   int removed_child_count = 0;
+   for (auto& [child, should_remove] : pending_delete_child_view_map) {
++    // A Synergy row that morphed into the New Tab button stays until the
++    // button has taken its place.
+     if (should_remove) {
++      if (auto* tab = views::AsViewClass<TabView>(child);
++          tab && tab->HoldForSynergyNewTabHandoff()) {
++        continue;
++      }
+       host_view()->RemoveChildViewT(child);
+       removed_child_count++;
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -431,9 +431,23 @@
+ 
+ TabView::~TabView() {
+-  // The morphing row is gone; the strip is about to move the real New Tab
+-  // button into its place. Reveal it once it gets there, or shortly anyway
+-  // (when the strip does not move it, for example when it overflows).
++  // Never leave the button hidden, whatever removed this row.
+   if (views::View* button = synergy_morph_button_.view()) {
++    button->ClearProperty(&helium::kSynergyNewTabHandoffHost);
++    helium::RestoreSynergyNewTabButton(button);
++  }
++}
++
++bool TabView::HoldForSynergyNewTabHandoff() {
++  views::View* button = synergy_morph_button_.view();
++  if (!button || !button->GetProperty(&helium::kSynergyNewTabHandoff)) {
++    return false;
++  }
++  if (!button->GetProperty(&helium::kSynergyNewTabHandoffReleased)) {
++    // The strip is about to shrink and move the button up into this row's
++    // place: the button shows itself when it gets there (see
++    // VerticalNewTabButton), and then the container drops this row. If the
++    // strip does not move it (an overflowing strip), it shows a frame later.
+     button->SetProperty(&helium::kSynergyNewTabHandoffReleased, true);
++    button->SetProperty(&helium::kSynergyNewTabHandoffHost, parent());
+     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+         FROM_HERE,
+@@ -443,6 +457,7 @@
+             },
+             std::make_unique<views::ViewTracker>(button)),
+-        base::Milliseconds(120));
+-  }
++        base::Milliseconds(16));
++  }
++  return true;
+ }
+ 
+--- a/chrome/browser/ui/views/tabs/common/tab_view.h
++++ b/chrome/browser/ui/views/tabs/common/tab_view.h
+@@ -118,4 +118,9 @@
+   void SetSynergyClosePreview(double progress);
+   void ClearSynergyClosePreview();
++
++  // A closed last row that morphed into the New Tab button stays (unlaid out)
++  // until the real button has moved into its place, so nothing blinks.
++  // Returns true while it must stay; the first call starts the handoff.
++  bool HoldForSynergyNewTabHandoff();
+   bool split() const { return split_; }
+   bool pinned() const { return pinned_; }
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.cc
+@@ -31,5 +31,4 @@
+           kIconSize) {
+   SetProperty(&helium::kSynergyNewTabButton, true);
+-  self_observation_.Observe(this);
+   SetCornerRadius(GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius));
+   SetForegroundColorId(kColorToolbarButtonIconDisabled);
+@@ -79,11 +78,32 @@
+ }
+ 
++VerticalNewTabButton::BoundsObserver::BoundsObserver(views::View* button)
++    : button_(button) {
++  observations_.AddObservation(button);
++}
++
++VerticalNewTabButton::BoundsObserver::~BoundsObserver() = default;
++
++void VerticalNewTabButton::BoundsObserver::OnViewAddedToWidget(
++    views::View* observed_view) {
++  views::View* const parent = button_->parent();
++  if (observed_view == button_ && parent &&
++      !observations_.IsObservingSource(parent)) {
++    observations_.AddObservation(parent);
++  }
++}
++
+ void VerticalNewTabButton::BoundsObserver::OnViewBoundsChanged(
+     views::View* observed_view) {
+   // The strip has moved the button into the place of the row that morphed
+-  // into it; show the real button there.
+-  if (observed_view->GetProperty(&helium::kSynergyNewTabHandoffReleased)) {
+-    helium::RestoreSynergyNewTabButton(observed_view);
++  // into it; show the real button there, in the same frame.
++  if (button_->GetProperty(&helium::kSynergyNewTabHandoffReleased)) {
++    helium::RestoreSynergyNewTabButton(button_);
+   }
++}
++
++void VerticalNewTabButton::BoundsObserver::OnViewIsDeleting(
++    views::View* observed_view) {
++  observations_.RemoveObservation(observed_view);
+ }
+ 
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.h
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.h
+@@ -7,5 +7,6 @@
+ 
+ #include "chrome/browser/ui/views/tabs/shared/new_tab_button.h"
+-#include "base/scoped_observation.h"
++#include "base/memory/raw_ptr.h"
++#include "base/scoped_multi_source_observation.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/views/view_observer.h"
+@@ -27,14 +28,24 @@
+ 
+  private:
+-  // Watches the button's own bounds. A separate object, because the button
+-  // already is a views::ViewObserver through one of its bases.
++  // Watches where the button is. The strip moves the button's container, not
++  // the button within it, so the container is watched too. A separate object,
++  // because the button already is a views::ViewObserver through a base.
+   class BoundsObserver : public views::ViewObserver {
+    public:
++    explicit BoundsObserver(views::View* button);
++    ~BoundsObserver() override;
++
++    // views::ViewObserver:
++    void OnViewAddedToWidget(views::View* observed_view) override;
+     void OnViewBoundsChanged(views::View* observed_view) override;
++    void OnViewIsDeleting(views::View* observed_view) override;
++
++   private:
++    raw_ptr<views::View> button_;
++    base::ScopedMultiSourceObservation<views::View, views::ViewObserver>
++        observations_{this};
+   };
+ 
+-  BoundsObserver bounds_observer_;
+-  base::ScopedObservation<views::View, views::ViewObserver> self_observation_{
+-      &bounds_observer_};
++  BoundsObserver bounds_observer_{this};
+ };
+ 

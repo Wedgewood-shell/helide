@@ -18,8 +18,8 @@ import {
 } from './lib/fake-wayland-browser.mjs';
 
 // The scrub settings for each session, and its log lines with DEBUG=1.
-const session = ({ scrubEnabled = true, scrubInvert = false } = {}, body) => baseSession({
-  browserPrefs: { three_finger_tab_scrub: scrubEnabled, three_finger_tab_scrub_invert: scrubInvert },
+const session = ({ scrubEnabled = true, scrubInvert = false, synergy = false } = {}, body) => baseSession({
+  browserPrefs: { three_finger_tab_scrub: scrubEnabled, three_finger_tab_scrub_invert: scrubInvert, synergy_mode: synergy },
   vmodule: 'helium_tab_scrubber=2',
   logFilter: /Tab scrub/,
 }, body);
@@ -160,6 +160,32 @@ await session({ scrubInvert: true }, async ({ compositor, cdp }) => {
     await compositor.end();
     await sleep(600);
     assert.equal((await activeTab(cdp)).title, 'Tab 5');
+  });
+});
+
+await session({ synergy: true }, async ({ compositor, cdp }) => {
+  await openTabs(cdp, 3);
+  await test('Synergy closes the active tab only after a committed horizontal swipe', async () => {
+    await activate(cdp, 'Tab 2');
+    const listed = async () => (await cdp.send('Target.getTargets')).result.targetInfos;
+    const stillOpen = async (title) => (await listed()).some(tab => tab.title === title);
+    await compositor.swipe(3, run(35, 8, 'x'));
+    await compositor.end();
+    await sleep(500);
+    assert.ok(await stillOpen('Tab 2'), 'a short swipe does not close a tab');
+    await compositor.swipe(3, run(-150, 12, 'x'));
+    await compositor.end(true);
+    await sleep(500);
+    assert.ok(await stillOpen('Tab 2'), 'a cancelled swipe does not close a tab');
+    for (const [title, distance] of [['Tab 2', 150], ['Tab 3', -150]]) {
+      await activate(cdp, title);
+      await compositor.swipe(3, run(distance, 12, 'x'));
+      assert.ok(await stillOpen(title), 'do not close while fingers are down');
+      await compositor.end();
+      await sleep(750);
+      assert.ok(!(await stillOpen(title)), `the committed swipe closed ${title}`);
+    }
+    assert.ok(await stillOpen('Tab 1'), 'other tabs stay open');
   });
 });
 

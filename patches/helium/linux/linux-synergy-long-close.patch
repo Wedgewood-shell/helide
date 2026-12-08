@@ -1,0 +1,134 @@
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -100,4 +100,5 @@
+ #include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/focus_ring.h"
++#include "ui/views/view_class_properties.h"
+ #include "ui/views/controls/highlight_path_generator.h"
+ #include "ui/views/controls/label.h"
+@@ -154,4 +155,59 @@
+   return std::make_unique<TabViewHorizontalLayout>();
+ }
++
++// How long a Synergy close sweep takes from start to finish.
++constexpr base::TimeDelta kSynergyCloseSweep = base::Milliseconds(400);
++
++// Draws the red close sweep of a closing Synergy row, over where the row was.
++// The row itself leaves after the 200 ms row animation (its content fading or
++// turning into the New Tab button); the sweep outlives it and runs its full
++// length over whatever takes the row's place, then removes itself.
++class SynergyCloseSweepView : public views::View,
++                              public gfx::AnimationDelegate {
++  METADATA_HEADER(SynergyCloseSweepView, views::View)
++
++ public:
++  SynergyCloseSweepView(double start, base::TimeDelta duration)
++      : start_(start) {
++    SetCanProcessEventsWithinSubtree(false);
++    SetProperty(views::kViewIgnoredByLayoutKey, true);
++    SetPaintToLayer();
++    layer()->SetFillsBoundsOpaquely(false);
++    sweep_.SetDuration(duration);
++  }
++
++  void Start() { sweep_.Start(); }
++
++  // views::View:
++  void OnPaint(gfx::Canvas* canvas) override {
++    const double phase =
++        start_ + (1 - start_) * sweep_.GetCurrentValue();
++    helium::PaintSynergyTabFrame(canvas, gfx::RectF(GetLocalBounds()),
++                                 helium::SynergyCloseColor(phase), true, phase,
++                                 -1);
++  }
++
++  // gfx::AnimationDelegate:
++  void AnimationProgressed(const gfx::Animation* animation) override {
++    SchedulePaint();
++  }
++  void AnimationEnded(const gfx::Animation* animation) override {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(
++                       [](std::unique_ptr<views::ViewTracker> tracker) {
++                         if (views::View* view = tracker->view()) {
++                           view->parent()->RemoveChildViewT(view);
++                         }
++                       },
++                       std::make_unique<views::ViewTracker>(this)));
++  }
++
++ private:
++  const double start_;
++  gfx::LinearAnimation sweep_{this};
++};
++
++BEGIN_METADATA(SynergyCloseSweepView)
++END_METADATA
+ }  // namespace
+ 
+@@ -947,8 +1003,10 @@
+           text);
+     }
+-    gfx::RectF bounds(GetLocalBounds());
+-    helium::PaintSynergyTabFrame(canvas, bounds,
+-                                 helium::SynergyCloseColor(phase), true, phase,
+-                                 -1);
++    // A closing row's sweep is drawn by its SynergyCloseSweepView.
++    if (!IsClosing()) {
++      helium::PaintSynergyTabFrame(canvas, gfx::RectF(GetLocalBounds()),
++                                   helium::SynergyCloseColor(phase), true,
++                                   phase, -1);
++    }
+     return;
+   }
+@@ -1268,4 +1326,15 @@
+         base::Milliseconds(180) * (1 - synergy_close_start_));
+     synergy_close_sweep_.Start();
++
++    // The sweep itself runs its full length, longer than the row stays, in
++    // a view of its own above the rows.
++    if (views::View* root = helium::GetSynergyTabFrameRoot(this)) {
++      auto sweep = std::make_unique<SynergyCloseSweepView>(
++          synergy_close_start_,
++          kSynergyCloseSweep * (1 - synergy_close_start_));
++      sweep->SetBoundsRect(
++          views::View::ConvertRectToTarget(this, root, GetLocalBounds()));
++      root->AddChildView(std::move(sweep))->Start();
++    }
+ 
+     // The row keeps its place while it closes (the layout no longer shrinks
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.cc
+@@ -11,4 +11,7 @@
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "ui/events/event.h"
+ #include "ui/gfx/canvas.h"
+@@ -55,11 +58,19 @@
+   }
+ 
+-  // Only a tab inserted by this action should inherit the button's bounds.
+-  views::ViewTracker tracker(this);
++  // The next tab added to the strip morphs out of this button. The tab's view
++  // is added after this returns (the action is handled asynchronously), so
++  // the mark stays briefly; the tab clears it when it takes it.
+   SetProperty(&helium::kSynergyOpeningFromButton, true);
+   shared::NewTabButton::NotifyClick(event);
+-  if (auto* button = tracker.view()) {
+-    button->ClearProperty(&helium::kSynergyOpeningFromButton);
+-  }
++  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](std::unique_ptr<views::ViewTracker> tracker) {
++            if (views::View* button = tracker->view()) {
++              button->ClearProperty(&helium::kSynergyOpeningFromButton);
++            }
++          },
++          std::make_unique<views::ViewTracker>(this)),
++      base::Milliseconds(500));
+ }
+ 

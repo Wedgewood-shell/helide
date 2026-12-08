@@ -1,0 +1,440 @@
+--- a/chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.cc
++++ b/chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.cc
+@@ -87,13 +87,4 @@
+ }
+ 
+-void TabScrubGlowView::StartCloseSweep(base::TimeDelta duration) {
+-  close_sweep_.SetDuration(duration);
+-  close_sweep_.Start();
+-}
+-
+-void TabScrubGlowView::AnimationProgressed(const gfx::Animation* animation) {
+-  SchedulePaint();
+-}
+-
+ void TabScrubGlowView::OnPaint(gfx::Canvas* canvas) {
+   const ui::ColorProvider* provider = GetColorProvider();
+@@ -124,9 +115,5 @@
+       gfx::RectF bounds = shape.bounds;
+       bounds.Inset(1);
+-      PaintSynergyTabFrame(canvas, bounds,
+-                           shape.closing ? kSynergyClose : kSynergySelection,
+-                           true, shape.closing ? close_sweep_.GetCurrentValue()
+-                                               : 0.0,
+-                           -1);
++      PaintSynergyTabFrame(canvas, bounds, kSynergySelection, true);
+       if (shape.label) {
+         PaintPillLabel(canvas, shape);
+--- a/chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.h
++++ b/chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.h
+@@ -12,6 +12,4 @@
+ #include "ui/base/models/image_model.h"
+ #include "ui/gfx/geometry/rect.h"
+-#include "ui/gfx/animation/animation_delegate.h"
+-#include "ui/gfx/animation/linear_animation.h"
+ #include "ui/gfx/geometry/rect_f.h"
+ #include "ui/views/view.h"
+@@ -21,6 +19,5 @@
+ // A transparent overlay that draws the glow of the tab (or pane) a
+ // three-finger swipe would land on. It never takes input.
+-class TabScrubGlowView final : public views::View,
+-                             public gfx::AnimationDelegate {
++class TabScrubGlowView final : public views::View {
+   METADATA_HEADER(TabScrubGlowView, views::View)
+ 
+@@ -44,5 +41,4 @@
+     bool is_pane = false;
+     bool synergy_frame = false;
+-    bool closing = false;
+     // How strongly the shape shows, from 0 to 1.
+     float strength = 1.0f;
+@@ -73,5 +69,4 @@
+ 
+   void SetShapes(std::vector<Shape> shapes);
+-  void StartCloseSweep(base::TimeDelta duration);
+ 
+   // views::View:
+@@ -79,7 +74,4 @@
+ 
+  private:
+-  void AnimationProgressed(const gfx::Animation* animation) override;
+-  gfx::LinearAnimation close_sweep_{this};
+-
+   void PaintPillBody(gfx::Canvas* canvas, const Shape& shape);
+   void PaintPillLabel(gfx::Canvas* canvas, const Shape& shape);
+--- a/chrome/browser/ui/views/helium/helium_tab_scrubber.cc
++++ b/chrome/browser/ui/views/helium/helium_tab_scrubber.cc
+@@ -50,5 +50,4 @@
+ constexpr int kStripClipOutset = 6;
+ constexpr double kCloseSwipeDistance = 72.0;
+-constexpr base::TimeDelta kCloseSweepDuration = base::Milliseconds(400);
+ // Tabs up to this wide are drawn as icons. A collapsed strip is 42 DIPs wide
+ // (VerticalTabStripRegionView::kCollapsedWidth); its tabs are wider only
+@@ -102,5 +101,4 @@
+   window_observation_.Reset();
+   window_ = nullptr;
+-  close_timer_.Stop();
+   closing_contents_.reset();
+   RemoveOverlay();
+@@ -159,5 +157,5 @@
+   switch (state_) {
+     case State::kIdle:
+-      if (!IsEnabled() || close_timer_.IsRunning()) {
++      if (!IsEnabled()) {
+         state_ = State::kIgnored;
+         return;
+@@ -301,5 +299,5 @@
+     axis_ = SwipeAxisLock::Axis::kUndecided;
+     if (commit && std::abs(close_distance_) >= kCloseSwipeDistance) {
+-      AnimateTabClose();
++      CloseSwipedTab();
+     } else {
+       closing_contents_.reset();
+@@ -363,38 +361,4 @@
+ }
+ 
+-void TabScrubber::AnimateTabClose() {
+-  auto* browser_view = static_cast<BrowserView*>(browser_view_.view());
+-  if (!browser_view || !closing_contents_ || !HasSynergyTabFrames()) {
+-    closing_contents_.reset();
+-    return;
+-  }
+-  auto* model = browser_view->browser()->GetTabStripModel();
+-  if (model->GetActiveWebContents() != closing_contents_.get()) {
+-    closing_contents_.reset();
+-    return;
+-  }
+-  const auto tabs = GatherTabs();
+-  const auto item = std::ranges::find(tabs, model->active_index(),
+-                                      &TabItem::model_index);
+-  if (item == tabs.end() || !gfx::Animation::ShouldRenderRichAnimation()) {
+-    CloseSwipedTab();
+-    return;
+-  }
+-
+-  auto overlay = std::make_unique<TabScrubGlowView>();
+-  overlay->SetBoundsRect(browser_view->GetLocalBounds());
+-  TabScrubGlowView::Shape shape;
+-  HideTabFrame(item->view);
+-  shape.bounds = BoundsInBrowserView(item->view);
+-  shape.synergy_frame = true;
+-  shape.closing = true;
+-  overlay->SetShapes({shape});
+-  auto* view = browser_view->AddChildView(std::move(overlay));
+-  overlay_.SetView(view);
+-  view->StartCloseSweep(kCloseSweepDuration);
+-  close_timer_.Start(FROM_HERE, kCloseSweepDuration, this,
+-                     &TabScrubber::CloseSwipedTab);
+-}
+-
+ void TabScrubber::CloseSwipedTab() {
+   RemoveOverlay();
+@@ -405,6 +369,6 @@
+   }
+   auto* model = browser_view->browser()->GetTabStripModel();
+-  // The animation is asynchronous. Never close another tab if the user
+-  // changed tabs or closed this tab while the brackets were sweeping.
++  // The gesture belongs to the tab active when the fingers landed; never
++  // apply it to a replacement tab. The retiring view animates independently.
+   if (model->GetActiveWebContents() == contents.get()) {
+     model->CloseWebContentsAt(model->active_index(),
+--- a/chrome/browser/ui/views/helium/helium_tab_scrubber.h
++++ b/chrome/browser/ui/views/helium/helium_tab_scrubber.h
+@@ -13,5 +13,4 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+-#include "base/timer/timer.h"
+ #include "chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.h"
+ #include "chrome/browser/ui/views/helium/helium_tab_scrub_model.h"
+@@ -108,5 +107,4 @@
+   bool StartPaneScrub();
+   void Finish(bool commit);
+-  void AnimateTabClose();
+   void CloseSwipedTab();
+   bool HasSynergyTabFrames();
+@@ -149,5 +147,4 @@
+   double close_distance_ = 0;
+   base::WeakPtr<content::WebContents> closing_contents_;
+-  base::OneShotTimer close_timer_;
+   SwipeAxisLock axis_lock_;
+   SwipeAxisLock::Axis axis_ = SwipeAxisLock::Axis::kUndecided;
+--- a/chrome/browser/ui/views/tabs/common/synergy_tab_frame.h
++++ b/chrome/browser/ui/views/tabs/common/synergy_tab_frame.h
+@@ -23,4 +23,34 @@
+ inline constexpr ui::ClassProperty<bool> kSynergyFrameInOverlay{
+     false, "SynergyFrameInOverlay", /*cascading=*/false, nullptr};
++
++inline constexpr ui::ClassProperty<bool> kSynergyNewTabButton{
++    false, "SynergyNewTabButton", false, nullptr};
++inline constexpr ui::ClassProperty<bool> kSynergyOpeningFromButton{
++    false, "SynergyOpeningFromButton", false, nullptr};
++
++inline views::View* GetSynergyTabFrameRoot(views::View* view) {
++  for (; view; view = view->parent()) {
++    if (view->GetProperty(&kSynergyTabFrames)) {
++      return view;
++    }
++  }
++  return nullptr;
++}
++
++inline views::View* FindSynergyNewTabButton(views::View* root) {
++  if (!root) {
++    return nullptr;
++  }
++  if (root->GetProperty(&kSynergyNewTabButton)) {
++    return root;
++  }
++  // The New Tab button is near the end of the region's children.
++  for (auto it = root->children().rbegin(); it != root->children().rend(); ++it) {
++    if (auto* button = FindSynergyNewTabButton(*it)) {
++      return button;
++    }
++  }
++  return nullptr;
++}
+ 
+ inline bool UsesSynergyTabFrames(const views::View* view) {
+@@ -63,5 +93,4 @@
+   };
+   if (draw_box) {
+-    fill(gfx::RectF(x, y, w, h), SkColorSetA(color, 31));
+     const SkColor outline = SkColorSetA(color, 89);
+     fill(gfx::RectF(x, y, w, rule), outline);
+--- a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
+@@ -12,4 +12,6 @@
+ #include "base/containers/flat_map.h"
+ #include "base/containers/flat_set.h"
++#include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
++#include "chrome/browser/ui/views/tabs/common/tab_view.h"
+ #include "third_party/abseil-cpp/absl/container/inlined_vector.h"
+ #include "ui/base/class_property.h"
+@@ -17,4 +19,5 @@
+ #include "ui/gfx/animation/animation.h"
+ #include "ui/gfx/animation/tween.h"
++#include "ui/views/animation/animation_builder.h"
+ #include "ui/views/controls/scroll_view.h"
+ #include "ui/views/view.h"
+@@ -42,4 +45,17 @@
+ // removed from its host TabCollectionNode. Used for collection move animations.
+ DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(gfx::Rect, kPreviousCollectionBounds)
++DEFINE_UI_CLASS_PROPERTY_KEY(bool, kOpeningFromNewTabButton, false)
++
++void FadeInNewTabButton(views::View& button, base::TimeDelta delay) {
++  if (!button.layer()) {
++    return;
++  }
++  button.layer()->SetOpacity(0.0f);
++  views::AnimationBuilder()
++      .Once()
++      .Offset(delay)
++      .SetDuration(base::Milliseconds(200) - delay)
++      .SetOpacity(button.layer(), 1.0f, gfx::Tween::EASE_OUT);
++}
+ 
+ // Stores optional source layout information of the associated View. Used for
+@@ -255,4 +271,22 @@
+ bool TabCollectionAnimatingLayoutManager::OnViewAdded(views::View* host,
+                                                       views::View* view) {
++  if (views::IsViewClass<TabView>(view) &&
++      !view->GetProperty(kPreviousCollectionBounds) &&
++      delegate_->ShouldAnimateLayout() &&
++      gfx::Animation::ShouldRenderRichAnimation()) {
++    auto* button = helium::FindSynergyNewTabButton(
++        helium::GetSynergyTabFrameRoot(host));
++    if (button && button->GetProperty(&helium::kSynergyOpeningFromButton)) {
++      button->ClearProperty(&helium::kSynergyOpeningFromButton);
++      view->SetProperty(kPreviousCollectionBounds, button->GetBoundsInScreen());
++      view->SetProperty(kOpeningFromNewTabButton, true);
++      view->SetPaintToLayer();
++      view->layer()->SetFillsBoundsOpaquely(false);
++      view->layer()->SetOpacity(0.6f);
++      FadeInNewTabButton(*button, base::Milliseconds(55));
++      return LayoutManagerBase::OnViewAdded(host, view);
++    }
++  }
++
+   // Do not attempt to animate opacity for views reparented from another
+   // collection.
+@@ -639,4 +673,20 @@
+   child_view->SetFocusBehavior(views::View::FocusBehavior::NEVER);
+   child_view->SetProperty(kPendingDeletion, true);
++
++  if (views::IsViewClass<TabView>(child_view) && child_view->IsDrawn() &&
++      gfx::Animation::ShouldRenderRichAnimation() &&
++      delegate_->ShouldAnimateLayout()) {
++    auto* button = helium::FindSynergyNewTabButton(
++        helium::GetSynergyTabFrameRoot(host_view()));
++    if (button && button->IsDrawn()) {
++      const gfx::Rect row = child_view->GetBoundsInScreen();
++      const int gap = button->GetBoundsInScreen().y() - row.bottom();
++      // Only the row adjacent to New Tab hands off to it. For all other
++      // removals the existing layout animation shifts the following rows up.
++      if (gap >= 0 && gap <= 8) {
++        FadeInNewTabButton(*button, base::Milliseconds(0));
++      }
++    }
++  }
+ 
+   if (delegate_->ShouldAnimateOpacityForAddAndRemove(*child_view)) {
+@@ -796,4 +846,9 @@
+           interpolated_child.bounds = host_offsets.InterpolateChildBounds(
+               value, initial_bounds, target_it->second.bounds);
++          if (child_view->GetProperty(kOpeningFromNewTabButton) &&
++              child_view->layer()) {
++            child_view->layer()->SetOpacity(0.6f +
++                                            0.4f * static_cast<float>(value));
++          }
+         } else {
+           gfx::Rect initial_bounds = target_it->second.bounds;
+@@ -1094,4 +1149,5 @@
+   }
+   view->ClearProperty(kPreviousCollectionBounds);
++  view->ClearProperty(kOpeningFromNewTabButton);
+   view->ClearProperty(kSourceLayoutInfo);
+ }
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -532,4 +532,7 @@
+ 
+ std::optional<SkColor> TabView::GetBackgroundColor() {
++  if (helium::UsesSynergyTabFrames(this)) {
++    return std::nullopt;
++  }
+   const TabStyle::TabSelectionState selection_state = GetSelectionState();
+   const bool hover_animation_active = IsHoverAnimationActive();
+@@ -852,10 +855,21 @@
+ void TabView::OnPaint(gfx::Canvas* canvas) {
+   // Split pinned tabs have a merged background rendered in SplitTabView.
+-  if (!(pinned_ && split_)) {
+-    tab_styling()->PaintTab(canvas);
+-    views::View::OnPaint(canvas);
+-  }
+-  if (!helium::UsesSynergyTabFrames(this) || IsClosing() ||
+-      GetProperty(&helium::kSynergyFrameInOverlay)) {
++  const bool synergy = helium::UsesSynergyTabFrames(this);
++  if (!synergy) {
++    if (!(pinned_ && split_)) {
++      tab_styling()->PaintTab(canvas);
++      views::View::OnPaint(canvas);
++    }
++    return;
++  }
++  views::View::OnPaint(canvas);
++  if (IsClosing()) {
++    gfx::RectF bounds(GetLocalBounds());
++    bounds.Inset(1);
++    helium::PaintSynergyTabFrame(canvas, bounds, helium::kSynergyClose, true,
++                                 synergy_close_sweep_.GetCurrentValue(), -1);
++    return;
++  }
++  if (GetProperty(&helium::kSynergyFrameInOverlay)) {
+     return;
+   }
+@@ -1122,4 +1136,9 @@
+ 
+   collection_node_ = nullptr;
++  if (helium::UsesSynergyTabFrames(this) &&
++      gfx::Animation::ShouldRenderRichAnimation()) {
++    synergy_close_sweep_.Start();
++    SchedulePaint();
++  }
+ 
+   if (hover_card_controller && hover_card_controller->target_tab() == this) {
+--- a/chrome/browser/ui/views/tabs/common/tab_view.h
++++ b/chrome/browser/ui/views/tabs/common/tab_view.h
+@@ -257,4 +257,7 @@
+                                       gfx::LinearAnimation::kDefaultFrameRate,
+                                       this};
++  gfx::LinearAnimation synergy_close_sweep_{base::Milliseconds(200),
++                                            gfx::LinearAnimation::kDefaultFrameRate,
++                                            this};
+   std::unique_ptr<GlowHoverController> hover_controller_;
+   float hover_opacity_min_;
+--- a/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
+@@ -12,5 +12,7 @@
+ #include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
+ #include "chrome/browser/ui/views/tabs/tab/alert_indicator_button.h"
++#include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "chrome/browser/ui/views/tabs/tab/tab_close_button.h"
++#include "ui/views/focus/focus_manager.h"
+ #include "chrome/browser/ui/views/tabs/tab/tab_icon.h"
+ #include "chrome/browser/ui/views/tabs/tab/tab_title.h"
+@@ -189,4 +191,17 @@
+         TabView().hovered_ || TabView().HasFocus() ||
+         (TabView().close_button_ && TabView().close_button_->HasFocus());
++    // Keep a keyboard-focused close button available, but activation alone
++    // does not show it in Synergy mode.
++    if (helium::UsesSynergyTabFrames(&TabView())) {
++      const auto* focus_manager = TabView().GetFocusManager();
++      const bool keyboard_focused =
++          TabView().HasFocus() && focus_manager &&
++          (focus_manager->keyboard_accessible() ||
++           focus_manager->focus_change_reason() ==
++               views::FocusManager::FocusChangeReason::kFocusTraversal);
++      return !TabView().collapsed_ &&
++             (TabView().hovered_ || keyboard_focused ||
++              TabView().close_button_->HasFocus());
++    }
+     if (width <
+         TabView().UncollapsedMinWidth() - kUncollapsedMinWidthThreshold) {
+--- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
+@@ -76,4 +76,5 @@
+     "//chrome/browser/ui/views/tabs/common",
+     "//chrome/browser/ui/views/tabs/common:impl",
++    "//chrome/browser/ui/views/tabs/common:synergy_tab_frame",
+     "//chrome/browser/ui/views/tabs/dragging:tab_drag_target",
+     "//chrome/browser/ui/views/tabs/organizer",
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.cc
+@@ -7,7 +7,10 @@
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
++#include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/events/event.h"
++#include "ui/views/view_tracker.h"
+ 
+ namespace {
+@@ -24,4 +27,5 @@
+           GetLayoutConstant(LayoutConstant::kVerticalTabStripNewTabButtonSize),
+           kIconSize) {
++  SetProperty(&helium::kSynergyNewTabButton, true);
+   SetCornerRadius(GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius));
+   SetForegroundColorId(kColorToolbarButtonIconDisabled);
+@@ -41,4 +45,20 @@
+ VerticalNewTabButton::~VerticalNewTabButton() = default;
+ 
++void VerticalNewTabButton::NotifyClick(const ui::Event& event) {
++  if (!helium::UsesSynergyTabFrames(this) ||
++      (event.IsMouseEvent() && event.AsMouseEvent()->IsOnlyMiddleMouseButton())) {
++    shared::NewTabButton::NotifyClick(event);
++    return;
++  }
++
++  // Only a tab inserted by this action should inherit the button's bounds.
++  views::ViewTracker tracker(this);
++  SetProperty(&helium::kSynergyOpeningFromButton, true);
++  shared::NewTabButton::NotifyClick(event);
++  if (auto* button = tracker.view()) {
++    button->ClearProperty(&helium::kSynergyOpeningFromButton);
++  }
++}
++
+ BEGIN_METADATA(VerticalNewTabButton)
+ END_METADATA
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.h
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.h
+@@ -18,4 +18,7 @@
+   explicit VerticalNewTabButton(BrowserWindowInterface* browser);
+   ~VerticalNewTabButton() override;
++
++ protected:
++  void NotifyClick(const ui::Event& event) override;
+ };
+ 

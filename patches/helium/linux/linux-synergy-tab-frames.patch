@@ -1,0 +1,663 @@
+--- a/chrome/browser/ui/views/helium/BUILD.gn
++++ b/chrome/browser/ui/views/helium/BUILD.gn
+@@ -75,4 +75,5 @@
+       "//chrome/browser/ui/views/tabs:tab",
+       "//chrome/browser/ui/views/tabs/common",
++      "//chrome/browser/ui/views/tabs/common:synergy_tab_frame",
+       "//chrome/common:constants",
+       "//components/prefs",
+@@ -263,4 +264,5 @@
+       "//chrome/browser/ui:browser_window_theme_observer",
+       "//chrome/browser/ui:layout_constants",
++      "//chrome/browser/ui/views/tabs/common:synergy_tab_frame",
+       "//chrome/browser/ui:recently_audible_helper",
+       "//chrome/browser/ui:sad_tab",
+--- a/chrome/browser/ui/views/helium/helium_synergy_controller.cc
++++ b/chrome/browser/ui/views/helium/helium_synergy_controller.cc
+@@ -35,4 +35,5 @@
+ #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++#include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "chrome/common/helium_synergy_prefs.h"
+ #include "components/prefs/pref_service.h"
+@@ -151,12 +152,11 @@
+       const views::SizeBounds& available_size) const override {
+     if (!location_bar_ || !location_bar_->GetVisible()) {
+-      return gfx::Size();
+-    }
+-    const int full =
+-        location_bar_->GetPreferredSize().height() + GetInsets().height();
+-    // At least a pixel while it shows: the strip's layout hides empty rows,
+-    // and the address bar could not take focus in a hidden row.
+-    return gfx::Size(0, std::max(1, gfx::Tween::IntValueBetween(
+-                                        reveal_.GetCurrentValue(), 0, full)));
++      return gfx::Size(0, GetInsets().bottom());
++    }
++    const int gap = GetInsets().bottom();
++    const int full = location_bar_->GetPreferredSize().height() +
++                     GetInsets().top();
++    return gfx::Size(0, gap + std::max(1, gfx::Tween::IntValueBetween(
++                                            reveal_.GetCurrentValue(), 0, full)));
+   }
+ 
+@@ -552,8 +552,9 @@
+       GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
+ 
+-  // The padding is inside the row, so that it goes away with the address bar.
++  content->SetProperty(&kSynergyTabFrames, true);
++  // The small gap below the row stays when the address bar is hidden.
+   top_row_ = content->AddChildViewAt(
+       std::make_unique<SynergyTopRow>(
+-          this, gfx::Insets::TLBR(padding, padding, 0, padding)),
++          this, gfx::Insets::TLBR(padding, padding, 4, padding)),
+       0);
+   top_row_->AddChildView(location_bar_view);
+@@ -623,4 +624,5 @@
+   if (top_row_) {
+     views::View* const parent = top_row_->parent();
++    parent->ClearProperty(&kSynergyTabFrames);
+     SynergyTopRow* const row = top_row_;
+     row->SetLocationBar(nullptr);
+--- a/chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.cc
++++ b/chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.cc
+@@ -10,4 +10,5 @@
+ #include "cc/paint/paint_flags.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "third_party/skia/include/core/SkClipOp.h"
+ #include "third_party/skia/include/core/SkColor.h"
+@@ -86,4 +87,13 @@
+ }
+ 
++void TabScrubGlowView::StartCloseSweep(base::TimeDelta duration) {
++  close_sweep_.SetDuration(duration);
++  close_sweep_.Start();
++}
++
++void TabScrubGlowView::AnimationProgressed(const gfx::Animation* animation) {
++  SchedulePaint();
++}
++
+ void TabScrubGlowView::OnPaint(gfx::Canvas* canvas) {
+   const ui::ColorProvider* provider = GetColorProvider();
+@@ -109,4 +119,21 @@
+     if (shape.label) {
+       PaintPillBody(canvas, shape);
++    }
++
++    if (shape.synergy_frame) {
++      gfx::RectF bounds = shape.bounds;
++      bounds.Inset(1);
++      PaintSynergyTabFrame(canvas, bounds,
++                           shape.closing ? kSynergyClose : kSynergySelection,
++                           true, shape.closing ? close_sweep_.GetCurrentValue()
++                                               : 0.0,
++                           -1);
++      if (shape.label) {
++        PaintPillLabel(canvas, shape);
++      }
++      if (faded) {
++        canvas->Restore();
++      }
++      continue;
+     }
+ 
+--- a/chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.h
++++ b/chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.h
+@@ -12,4 +12,6 @@
+ #include "ui/base/models/image_model.h"
+ #include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/animation/animation_delegate.h"
++#include "ui/gfx/animation/linear_animation.h"
+ #include "ui/gfx/geometry/rect_f.h"
+ #include "ui/views/view.h"
+@@ -19,5 +21,6 @@
+ // A transparent overlay that draws the glow of the tab (or pane) a
+ // three-finger swipe would land on. It never takes input.
+-class TabScrubGlowView final : public views::View {
++class TabScrubGlowView final : public views::View,
++                             public gfx::AnimationDelegate {
+   METADATA_HEADER(TabScrubGlowView, views::View)
+ 
+@@ -40,4 +43,6 @@
+     // stronger fill.
+     bool is_pane = false;
++    bool synergy_frame = false;
++    bool closing = false;
+     // How strongly the shape shows, from 0 to 1.
+     float strength = 1.0f;
+@@ -68,4 +73,5 @@
+ 
+   void SetShapes(std::vector<Shape> shapes);
++  void StartCloseSweep(base::TimeDelta duration);
+ 
+   // views::View:
+@@ -73,4 +79,7 @@
+ 
+  private:
++  void AnimationProgressed(const gfx::Animation* animation) override;
++  gfx::LinearAnimation close_sweep_{this};
++
+   void PaintPillBody(gfx::Canvas* canvas, const Shape& shape);
+   void PaintPillLabel(gfx::Canvas* canvas, const Shape& shape);
+--- a/chrome/browser/ui/views/helium/helium_tab_scrubber.cc
++++ b/chrome/browser/ui/views/helium/helium_tab_scrubber.cc
+@@ -22,4 +22,5 @@
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.h"
++#include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view.h"
+@@ -35,4 +36,5 @@
+ #include "ui/gfx/animation/tween.h"
+ #include "ui/views/animation/animation_builder.h"
++#include "ui/views/layout/layout_provider.h"
+ #include "ui/views/widget/widget.h"
+ 
+@@ -47,6 +49,6 @@
+ // Room around the strip for the soft edge of the glow.
+ constexpr int kStripClipOutset = 6;
+-constexpr float kTabCornerRadius = 8.0f;
+-constexpr float kPaneCornerRadius = 12.0f;
++constexpr double kCloseSwipeDistance = 72.0;
++constexpr base::TimeDelta kCloseSweepDuration = base::Milliseconds(400);
+ // Tabs up to this wide are drawn as icons. A collapsed strip is 42 DIPs wide
+ // (VerticalTabStripRegionView::kCollapsedWidth); its tabs are wider only
+@@ -100,4 +102,6 @@
+   window_observation_.Reset();
+   window_ = nullptr;
++  close_timer_.Stop();
++  closing_contents_.reset();
+   RemoveOverlay();
+ }
+@@ -155,5 +159,5 @@
+   switch (state_) {
+     case State::kIdle:
+-      if (!IsEnabled()) {
++      if (!IsEnabled() || close_timer_.IsRunning()) {
+         state_ = State::kIgnored;
+         return;
+@@ -187,4 +191,7 @@
+       return;
+     }
++    case State::kClosingTab:
++      close_distance_ += dx;
++      return;
+     case State::kIgnored:
+       return;
+@@ -194,4 +201,16 @@
+ void TabScrubber::StartScrubbing(SwipeAxisLock::Axis axis, double carry) {
+   axis_ = axis;
++  if (axis == SwipeAxisLock::Axis::kHorizontal && HasSynergyTabFrames()) {
++    auto* browser_view = static_cast<BrowserView*>(browser_view_.view());
++    auto* model = browser_view->browser()->GetTabStripModel();
++    if (auto* contents = model->GetActiveWebContents()) {
++      closing_contents_ = contents->GetWeakPtr();
++      close_distance_ = carry;
++      state_ = State::kClosingTab;
++    } else {
++      state_ = State::kIgnored;
++    }
++    return;
++  }
+   const bool started = axis == SwipeAxisLock::Axis::kVertical
+                            ? StartTabScrub()
+@@ -278,4 +297,14 @@
+ 
+ void TabScrubber::Finish(bool commit) {
++  if (state_ == State::kClosingTab) {
++    state_ = State::kIdle;
++    axis_ = SwipeAxisLock::Axis::kUndecided;
++    if (commit && std::abs(close_distance_) >= kCloseSwipeDistance) {
++      AnimateTabClose();
++    } else {
++      closing_contents_.reset();
++    }
++    return;
++  }
+   auto* browser_view = static_cast<BrowserView*>(browser_view_.view());
+   std::optional<int> target_model_index;
+@@ -299,4 +328,5 @@
+   }
+ 
++  HideTabFrame(nullptr);
+   // Let the glow settle on the landing tab and fade, then drop it.
+   if (views::View* overlay = overlay_.view()) {
+@@ -329,5 +359,76 @@
+ }
+ 
++bool TabScrubber::HasSynergyTabFrames() {
++  return UsesSynergyTabFrames(FindTabStripView());
++}
++
++void TabScrubber::AnimateTabClose() {
++  auto* browser_view = static_cast<BrowserView*>(browser_view_.view());
++  if (!browser_view || !closing_contents_ || !HasSynergyTabFrames()) {
++    closing_contents_.reset();
++    return;
++  }
++  auto* model = browser_view->browser()->GetTabStripModel();
++  if (model->GetActiveWebContents() != closing_contents_.get()) {
++    closing_contents_.reset();
++    return;
++  }
++  const auto tabs = GatherTabs();
++  const auto item = std::ranges::find(tabs, model->active_index(),
++                                      &TabItem::model_index);
++  if (item == tabs.end() || !gfx::Animation::ShouldRenderRichAnimation()) {
++    CloseSwipedTab();
++    return;
++  }
++
++  auto overlay = std::make_unique<TabScrubGlowView>();
++  overlay->SetBoundsRect(browser_view->GetLocalBounds());
++  TabScrubGlowView::Shape shape;
++  HideTabFrame(item->view);
++  shape.bounds = BoundsInBrowserView(item->view);
++  shape.synergy_frame = true;
++  shape.closing = true;
++  overlay->SetShapes({shape});
++  auto* view = browser_view->AddChildView(std::move(overlay));
++  overlay_.SetView(view);
++  view->StartCloseSweep(kCloseSweepDuration);
++  close_timer_.Start(FROM_HERE, kCloseSweepDuration, this,
++                     &TabScrubber::CloseSwipedTab);
++}
++
++void TabScrubber::CloseSwipedTab() {
++  RemoveOverlay();
++  auto contents = std::exchange(closing_contents_, {});
++  auto* browser_view = static_cast<BrowserView*>(browser_view_.view());
++  if (!browser_view || !contents || !HasSynergyTabFrames()) {
++    return;
++  }
++  auto* model = browser_view->browser()->GetTabStripModel();
++  // The animation is asynchronous. Never close another tab if the user
++  // changed tabs or closed this tab while the brackets were sweeping.
++  if (model->GetActiveWebContents() == contents.get()) {
++    model->CloseWebContentsAt(model->active_index(),
++                              TabCloseTypes::CLOSE_USER_GESTURE |
++                                  TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
++  }
++}
++
++void TabScrubber::HideTabFrame(views::View* view) {
++  if (tab_frame_in_overlay_.view() == view) {
++    return;
++  }
++  if (auto* old = tab_frame_in_overlay_.view()) {
++    old->ClearProperty(&kSynergyFrameInOverlay);
++    old->SchedulePaint();
++  }
++  tab_frame_in_overlay_.SetView(view);
++  if (view) {
++    view->SetProperty(&kSynergyFrameInOverlay, true);
++    view->SchedulePaint();
++  }
++}
++
+ void TabScrubber::RemoveOverlay() {
++  HideTabFrame(nullptr);
+   if (views::View* overlay = overlay_.view()) {
+     overlay_.SetView(nullptr);
+@@ -371,4 +472,6 @@
+       return false;
+     }
++    auto* start_tab = tabs[position_->start_index()].view.get();
++    HideTabFrame(UsesSynergyTabFrames(start_tab) ? start_tab : nullptr);
+     AddTabShapes(tabs[low].view, tabs[high].view, fraction, strip_clip,
+                  pill_clip, shapes);
+@@ -389,5 +492,5 @@
+                              BoundsInBrowserView(panes[high].container),
+                              fraction);
+-    pane_shape.corner_radius = kPaneCornerRadius;
++    pane_shape.corner_radius = views::LayoutProvider::ScaleCornerRadius(12);
+     pane_shape.is_pane = true;
+     shapes.push_back(pane_shape);
+@@ -455,5 +558,5 @@
+                                                double amplitude) {
+   TabScrubGlowView::Shape shape;
+-  shape.corner_radius = kTabCornerRadius;
++  shape.corner_radius = views::LayoutProvider::ScaleCornerRadius(8);
+   shape.label = pill.label;
+   shape.icon_area_width = pill.tab_bounds.width();
+@@ -484,4 +587,14 @@
+     const std::optional<gfx::Rect>& pill_clip,
+     std::vector<TabScrubGlowView::Shape>& shapes) {
++  if (UsesSynergyTabFrames(low)) {
++    // Use one continuous selection box in both expanded and icon-only strips.
++    TabScrubGlowView::Shape shape;
++    shape.bounds = Lerp(BoundsInBrowserView(low), BoundsInBrowserView(high),
++                        fraction);
++    shape.clip = strip_clip;
++    shape.synergy_frame = true;
++    shapes.push_back(std::move(shape));
++    return;
++  }
+   const std::optional<Pill> low_pill = PillForTab(low);
+   const std::optional<Pill> high_pill = PillForTab(high);
+@@ -489,5 +602,5 @@
+     // An expanded strip: one glow slides from tab to tab.
+     TabScrubGlowView::Shape shape;
+-    shape.corner_radius = kTabCornerRadius;
++    shape.corner_radius = views::LayoutProvider::ScaleCornerRadius(8);
+     shape.bounds = Lerp(BoundsInBrowserView(low), BoundsInBrowserView(high),
+                         fraction);
+@@ -510,5 +623,5 @@
+       shape.clip = pill_clip;
+     } else {
+-      shape.corner_radius = kTabCornerRadius;
++      shape.corner_radius = views::LayoutProvider::ScaleCornerRadius(8);
+       shape.bounds = BoundsInBrowserView(view);
+       shape.strength = static_cast<float>(amplitude);
+--- a/chrome/browser/ui/views/helium/helium_tab_scrubber.h
++++ b/chrome/browser/ui/views/helium/helium_tab_scrubber.h
+@@ -11,5 +11,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
++#include "base/timer/timer.h"
+ #include "chrome/browser/ui/views/helium/helium_tab_scrub_glow_view.h"
+ #include "chrome/browser/ui/views/helium/helium_tab_scrub_model.h"
+@@ -21,4 +23,7 @@
+ 
+ class BrowserView;
++namespace content {
++class WebContents;
++}
+ class TabStripView;
+ 
+@@ -71,4 +76,6 @@
+     // Following the fingers.
+     kScrubbing,
++    // Horizontal in Synergy mode: close only on a committed, long swipe.
++    kClosingTab,
+     // A swipe that does nothing here (no split view, one tab). It is still
+     // consumed so it cannot scroll the page.
+@@ -101,6 +108,9 @@
+   bool StartPaneScrub();
+   void Finish(bool commit);
+-  void EndGesture();
++  void AnimateTabClose();
++  void CloseSwipedTab();
++  bool HasSynergyTabFrames();
+   void RemoveOverlay();
++  void HideTabFrame(views::View* view);
+ 
+   // Positions the glow for the current position. Returns false if the tabs
+@@ -131,4 +141,5 @@
+ 
+   views::ViewTracker browser_view_;
++  views::ViewTracker tab_frame_in_overlay_;
+   raw_ptr<aura::Window> window_ = nullptr;
+   base::ScopedObservation<aura::Window, aura::WindowObserver>
+@@ -136,4 +147,7 @@
+ 
+   State state_ = State::kIdle;
++  double close_distance_ = 0;
++  base::WeakPtr<content::WebContents> closing_contents_;
++  base::OneShotTimer close_timer_;
+   SwipeAxisLock axis_lock_;
+   SwipeAxisLock::Axis axis_ = SwipeAxisLock::Axis::kUndecided;
+--- a/chrome/browser/ui/views/tabs/common/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/common/BUILD.gn
+@@ -39,4 +39,17 @@
+     "//components/tabs:impl",
+     "//ui/base/metadata",
++    "//ui/gfx/geometry",
++    "//ui/views",
++  ]
++}
++
++source_set("synergy_tab_frame") {
++  public = [ "synergy_tab_frame.h" ]
++  public_deps = [
++    "//cc/paint",
++    "//skia",
++    "//ui/base",
++    "//ui/gfx",
++    "//ui/gfx/animation",
+     "//ui/gfx/geometry",
+     "//ui/views",
+@@ -98,4 +111,5 @@
+ 
+   deps = [
++    ":synergy_tab_frame",
+     "//base:i18n",
+     "//cc/paint",
+--- /dev/null
++++ b/chrome/browser/ui/views/tabs/common/synergy_tab_frame.h
+@@ -0,0 +1,114 @@
++// Use of this source code is governed by the GPL-3.0 license in LICENSE.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_TABS_COMMON_SYNERGY_TAB_FRAME_H_
++#define CHROME_BROWSER_UI_VIEWS_TABS_COMMON_SYNERGY_TAB_FRAME_H_
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++
++#include "cc/paint/paint_flags.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/class_property.h"
++#include "ui/gfx/animation/tween.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/views/view.h"
++
++namespace helium {
++
++inline constexpr ui::ClassProperty<bool> kSynergyTabFrames{
++    false, "SynergyTabFrames", /*cascading=*/false, nullptr};
++
++inline constexpr ui::ClassProperty<bool> kSynergyFrameInOverlay{
++    false, "SynergyFrameInOverlay", /*cascading=*/false, nullptr};
++
++inline bool UsesSynergyTabFrames(const views::View* view) {
++  for (; view; view = view->parent()) {
++    if (view->GetProperty(&kSynergyTabFrames)) {
++      return true;
++    }
++  }
++  return false;
++}
++inline constexpr SkColor kSynergySelection = SkColorSetRGB(0x86, 0x98, 0xDF);
++inline constexpr SkColor kSynergyClose = SkColorSetRGB(0xF7, 0x76, 0x8E);
++
++// Each corner is a segment on a clockwise perimeter. Advance its ends at
++// different rates so the segment stretches, travels, then settles back to an L.
++inline void PaintSynergyTabFrame(gfx::Canvas* canvas,
++                                const gfx::RectF& bounds,
++                                SkColor color,
++                                bool draw_box,
++                                double phase = 0.0,
++                                int direction = 1) {
++  const float scale = canvas->image_scale();
++  const auto snap = [scale](float v) { return std::round(v * scale) / scale; };
++  const float x = snap(bounds.x());
++  const float y = snap(bounds.y());
++  const float w = snap(bounds.right()) - x;
++  const float h = snap(bounds.bottom()) - y;
++  if (w <= 0 || h <= 0) {
++    return;
++  }
++  const float rule = 1 / scale;
++  const float stroke = std::min({snap(2), w / 2, h / 2});
++  const float arm = std::min({snap(8), w / 2, h / 2});
++  const auto fill = [canvas](const gfx::RectF& rect, SkColor tint) {
++    if (!rect.IsEmpty()) {
++      cc::PaintFlags flags;
++      flags.setColor(tint);
++      canvas->DrawRect(rect, flags);
++    }
++  };
++  if (draw_box) {
++    fill(gfx::RectF(x, y, w, h), SkColorSetA(color, 31));
++    const SkColor outline = SkColorSetA(color, 89);
++    fill(gfx::RectF(x, y, w, rule), outline);
++    fill(gfx::RectF(x, y + h - rule, w, rule), outline);
++    fill(gfx::RectF(x, y + rule, rule, h - 2 * rule), outline);
++    fill(gfx::RectF(x + w - rule, y + rule, rule, h - 2 * rule),
++                     outline);
++  }
++
++  const std::array<float, 5> edges{0, w, w + h, 2 * w + h, 2 * (w + h)};
++  const float perimeter = edges.back();
++  const float distance = perimeter / 2;
++  const float eased = gfx::Tween::CalculateValue(gfx::Tween::EASE_IN_OUT, phase);
++  const float head = std::min(1.0f, 1.3f * eased) * distance;
++  const float tail = std::max(0.0f, 1.3f * eased - 0.3f) * distance;
++  for (size_t corner = 0; corner < 4; ++corner) {
++    const float start = edges[corner] - arm + (direction > 0 ? tail : -head);
++    const float end = edges[corner] + arm + (direction > 0 ? head : -tail);
++    for (float offset : {-perimeter, 0.0f, perimeter}) {
++      for (size_t edge = 0; edge < 4; ++edge) {
++        const float a = snap(std::max(0.0f, start + offset - edges[edge]));
++        const float b = snap(std::min(edges[edge + 1] - edges[edge],
++                                      end + offset - edges[edge]));
++        if (a >= b) {
++          continue;
++        }
++        switch (edge) {
++          case 0:
++            fill(gfx::RectF(x + a, y, b - a, stroke), color);
++            break;
++          case 1:
++            fill(gfx::RectF(x + w - stroke, y + a, stroke, b - a),
++                             color);
++            break;
++          case 2:
++            fill(gfx::RectF(x + w - b, y + h - stroke, b - a, stroke),
++                             color);
++            break;
++          case 3:
++            fill(gfx::RectF(x, y + h - b, stroke, b - a), color);
++            break;
++        }
++      }
++    }
++  }
++}
++
++}  // namespace helium
++
++#endif  // CHROME_BROWSER_UI_VIEWS_TABS_COMMON_SYNERGY_TAB_FRAME_H_
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -45,4 +45,5 @@
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view_horizontal_layout.h"
++#include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.h"
+ #include "chrome/browser/ui/views/tabs/common/vertical_tab_style_views.h"
+@@ -510,7 +511,13 @@
+   UpdateZOrder();
+   InvalidateLayout();
++  if (helium::UsesSynergyTabFrames(this)) {
++    SchedulePaint();
++  }
+ }
+ 
+ bool TabView::IsHoverAnimationActive() const {
++  if (helium::UsesSynergyTabFrames(this)) {
++    return false;
++  }
+   if (split_) {
+     auto* split_view = views::AsViewClass<SplitTabView>(parent());
+@@ -687,4 +694,5 @@
+              !(event.IsShiftDown() || shift_pressed_on_mouse_down_) &&
+              !IsSelectionModifierDown(event)) {
++    StartSynergySelectionSweep();
+     controller->SelectTab(GetTabInterface(), GetGestureDetail(event));
+   }
+@@ -779,4 +787,5 @@
+ 
+     case ui::EventType::kGestureTap: {
++      StartSynergySelectionSweep();
+       // Short press release. Activate/select the tab (matching OnMouseReleased
+       // for multi-selected or split tabs).
+@@ -842,13 +851,36 @@
+ 
+ void TabView::OnPaint(gfx::Canvas* canvas) {
+-  // Split pinned tabs have a merged background that is rendered in
+-  // `SplitTabView`.
+-  if (pinned_ && split_) {
++  // Split pinned tabs have a merged background rendered in SplitTabView.
++  if (!(pinned_ && split_)) {
++    tab_styling()->PaintTab(canvas);
++    views::View::OnPaint(canvas);
++  }
++  if (!helium::UsesSynergyTabFrames(this) || IsClosing() ||
++      GetProperty(&helium::kSynergyFrameInOverlay)) {
+     return;
+   }
+-
+-  tab_styling()->PaintTab(canvas);
+-
+-  views::View::OnPaint(canvas);
++  const bool selected = active_ || selected_ || synergy_sweep_.is_animating();
++  if (selected || hovered_) {
++    gfx::RectF bounds(GetLocalBounds());
++    bounds.Inset(1);
++    helium::PaintSynergyTabFrame(
++        canvas, bounds, selected ? helium::kSynergySelection : SK_ColorWHITE,
++        selected, synergy_sweep_.is_animating()
++                      ? synergy_sweep_.GetCurrentValue()
++                      : 0.0);
++  }
++}
++
++void TabView::StartSynergySelectionSweep() {
++  if (helium::UsesSynergyTabFrames(this) &&
++      gfx::Animation::ShouldRenderRichAnimation() &&
++      !synergy_sweep_.is_animating()) {
++    synergy_sweep_.Start();
++    SchedulePaint();
++  }
++}
++
++void TabView::AnimationProgressed(const gfx::Animation* animation) {
++  SchedulePaint();
+ }
+ 
+@@ -1340,4 +1372,7 @@
+ 
+ double TabView::GetHoverAnimationValue() const {
++  if (helium::UsesSynergyTabFrames(this)) {
++    return 0.0;
++  }
+   if (split_) {
+     if (auto* split_view = views::AsViewClass<SplitTabView>(parent())) {
+--- a/chrome/browser/ui/views/tabs/common/tab_view.h
++++ b/chrome/browser/ui/views/tabs/common/tab_view.h
+@@ -25,4 +25,6 @@
+ #include "third_party/skia/include/core/SkScalar.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/gfx/animation/animation_delegate.h"
++#include "ui/gfx/animation/linear_animation.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/views/context_menu_controller.h"
+@@ -57,5 +59,6 @@
+                 public views::ContextMenuController,
+                 public HoverCardAnchorTarget,
+-                public views::ViewObserver {
++                public views::ViewObserver,
++                public gfx::AnimationDelegate {
+   METADATA_HEADER(TabView, views::View)
+   friend class TabStyleViewDelegateImpl;
+@@ -144,4 +147,6 @@
+   void PaintChildren(const views::PaintInfo& info) override;
+   void OnPaint(gfx::Canvas* canvas) override;
++  void AnimationProgressed(const gfx::Animation* animation) override;
++  void StartSynergySelectionSweep();
+   void AddedToWidget() override;
+   void RemovedFromWidget() override;
+@@ -249,4 +254,7 @@
+   bool should_fill_background_tab_color_ = false;
+ 
++  gfx::LinearAnimation synergy_sweep_{base::Milliseconds(750),
++                                      gfx::LinearAnimation::kDefaultFrameRate,
++                                      this};
+   std::unique_ptr<GlowHoverController> hover_controller_;
+   float hover_opacity_min_;

@@ -21,4 +21,17 @@ helium/linux/linux-window-close-toggle.patch
 helium/linux/linux-three-finger-tab-scrub.patch
 helium/linux/linux-synergy-mode.patch
 helium/linux/linux-smart-sidebar-collapse.patch
+helium/linux/helide-ui-roundness.patch
+helium/linux/linux-synergy-tab-frames.patch
+helium/linux/linux-synergy-tab-transitions.patch
+helium/linux/linux-synergy-flush-tabs.patch
+helium/linux/linux-synergy-keyboard-activation.patch
+helium/linux/linux-synergy-animation-sync.patch
+helium/linux/linux-synergy-close-morph.patch
+helium/linux/helide-window-title.patch
+helium/linux/linux-synergy-edge-to-edge.patch
+helium/linux/linux-synergy-new-tab-handoff.patch
+helium/linux/linux-synergy-open-morph.patch
+helium/linux/linux-synergy-long-close.patch
+helium/linux/linux-synergy-open-morph-any.patch
 helium/linux/linux-helide-rename.patch

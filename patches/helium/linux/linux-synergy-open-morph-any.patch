@@ -1,0 +1,45 @@
+--- a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
+@@ -12,4 +12,6 @@
+ #include "base/containers/flat_map.h"
+ #include "base/containers/flat_set.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/tabs/common/synergy_tab_frame.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view.h"
+@@ -22,4 +24,5 @@
+ #include "ui/gfx/animation/tween.h"
+ #include "ui/views/animation/animation_builder.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/scroll_view.h"
+@@ -49,4 +52,19 @@
+ DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(gfx::Rect, kPreviousCollectionBounds)
+ DEFINE_UI_CLASS_PROPERTY_KEY(bool, kOpeningFromNewTabButton, false)
++
++// Whether a tab just added is the last row of the strip, right above the New
++// Tab button: a new tab there (New Tab button, Ctrl+T, a link opened at the
++// end) morphs out of the button rather than pushing it down.
++bool IsNewLastTab(const views::View* view) {
++  const auto* tab_view = views::AsViewClass<TabView>(view);
++  const tabs::TabInterface* tab = tab_view ? tab_view->GetTabInterface() : nullptr;
++  if (!tab || tab->IsPinned() || tab->GetGroup().has_value() ||
++      !tab->GetBrowserWindowInterface()) {
++    return false;
++  }
++  const TabStripModel* model =
++      tab->GetBrowserWindowInterface()->GetTabStripModel();
++  return model && model->GetIndexOfTab(tab) == model->count() - 1;
++}
+ 
+ bool IsSynergyTab(const views::View* view) {
+@@ -274,6 +292,7 @@
+         helium::GetSynergyTabFrameRoot(host));
+     auto* label_button = views::AsViewClass<views::LabelButton>(button);
+-    if (label_button &&
+-        label_button->GetProperty(&helium::kSynergyOpeningFromButton)) {
++    if (label_button && label_button->IsDrawn() &&
++        (label_button->GetProperty(&helium::kSynergyOpeningFromButton) ||
++         IsNewLastTab(view))) {
+       label_button->ClearProperty(&helium::kSynergyOpeningFromButton);
+       // The button becomes the new tab where it is: the row appears in its
